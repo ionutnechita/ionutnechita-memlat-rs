@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
 - Piping the output to a command that stops reading (`memlat ... | head`)
   ended in a panic message and an abort with a core dump. The process now
   ends quietly on SIGPIPE.
+- `memlat top ... --json -` drew the live view on stdout, in front of the
+  JSON, so the output could not be parsed. With `--json -` the view is now
+  drawn on stderr and stdout holds the JSON alone, as documented.
 
 ## [0.2.0] - 2026-11-20
 

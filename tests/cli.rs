@@ -189,6 +189,38 @@ fn json_on_stdout() {
     assert!(!out.contains("closest  pair"), "text report mixed in: {out}");
 }
 
+// `memlat top ... --json -`: the live view must stay off stdout, or the
+// JSON there cannot be parsed (2 s settle, then about 1 s of frames)
+#[test]
+fn top_json_on_stdout() {
+    use std::process::Stdio;
+
+    let child = Command::new(env!("CARGO_BIN_EXE_memlat"))
+        .args(["top", "0", "512K", "--huge", "none", "--json", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run memlat");
+    std::thread::sleep(std::time::Duration::from_millis(3200));
+    // SAFETY: signals the child just spawned, which has not been waited for
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    let o = child.wait_with_output().expect("wait");
+    assert_eq!(o.status.code(), Some(0), "{:?}", o.status);
+    let out = stdout(&o);
+    assert!(
+        out.starts_with("{\n") && out.ends_with("}\n"),
+        "{:?}",
+        out.chars().take(200).collect::<String>()
+    );
+    assert!(!out.contains('\x1b'), "screen escapes mixed in");
+    assert!(out.contains("\"mode\": \"top\""), "{out}");
+    // the view is drawn on stderr instead, and the screen is given back
+    let err = stderr(&o);
+    assert!(err.contains("\x1b[?1049h") && err.contains("memlat top"), "no live view on stderr");
+    assert!(err.ends_with("\x1b[?25h\x1b[?1049l"), "screen not restored");
+}
+
 // the number after `"key": ` in a JSON text
 fn json_num(s: &str, key: &str) -> f64 {
     let pat = format!("\"{key}\": ");

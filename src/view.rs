@@ -187,11 +187,12 @@ fn mark(c: u64) -> (char, &'static str) {
     }
 }
 
-fn term_size() -> (usize, usize) {
+// size of the terminal on `fd`, the descriptor the view is written to
+fn term_size(fd: libc::c_int) -> (usize, usize) {
     // SAFETY: winsize is plain integers, all-zero is valid
     let mut ws: libc::winsize = unsafe { mem::zeroed() };
     // SAFETY: TIOCGWINSZ writes one winsize into ws
-    if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
+    if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
         (ws.ws_col as usize, ws.ws_row as usize)
     } else {
         (100, 50)
@@ -206,13 +207,14 @@ fn plot_width(cols: usize) -> usize {
 pub struct View {
     samples: VecDeque<Sample>,
     pen: Pen,
+    fd: libc::c_int, // where the frames are written: sized and colored for it
 }
 
 impl View {
-    pub fn new() -> View {
+    pub fn new(fd: libc::c_int) -> View {
         // SAFETY: isatty takes no pointers
-        let color = env::var_os("NO_COLOR").is_none() && unsafe { libc::isatty(1) } == 1;
-        View { samples: VecDeque::with_capacity(HISTORY), pen: Pen { color } }
+        let color = env::var_os("NO_COLOR").is_none() && unsafe { libc::isatty(fd) } == 1;
+        View { samples: VecDeque::with_capacity(HISTORY), pen: Pen { color }, fd }
     }
 
     pub fn push(&mut self, s: Sample) {
@@ -228,7 +230,7 @@ impl View {
 
     pub fn render(&self, out: &mut String, h: &Header, f: &Frame) {
         let (tot, recent) = (f.tot, f.recent);
-        let (cols, rows) = term_size();
+        let (cols, rows) = term_size(self.fd);
         // leave the last column empty: writing it puts the terminal in
         // pending-wrap state and the following erase-to-EOL would clear it
         let cols = cols.max(60) - 1;

@@ -243,10 +243,11 @@ pub fn spawn_display(
     size: String,
     thresh_ns: u64,
     keep: usize,
+    on_stderr: bool,
 ) -> JoinHandle<Collected> {
     thread::Builder::new()
         .name("memlat-display".into())
-        .spawn(move || display(&avoid, cpu, &size, thresh_ns, keep))
+        .spawn(move || display(&avoid, cpu, &size, thresh_ns, keep, on_stderr))
         .expect("spawn display thread")
 }
 
@@ -265,7 +266,16 @@ fn live_period(outs: &VecDeque<Outlier>) -> Option<String> {
     analysis::find(&t, analysis::LIVE_PAIRS).first().map(|g| format!("periodic {}", g.short(t.len())))
 }
 
-fn display(avoid: &[usize], cpu: usize, size: &str, thresh_ns: u64, keep: usize) -> Collected {
+// The view is drawn on stdout, or on stderr when stdout is to hold the JSON
+// report alone (--json -).
+fn display(
+    avoid: &[usize],
+    cpu: usize,
+    size: &str,
+    thresh_ns: u64,
+    keep: usize,
+    on_stderr: bool,
+) -> Collected {
     // a reader of stdout that goes away (`memlat top ... | head`) must not
     // kill the process here: the terminal settings and the kernel thread
     // priorities would stay changed. The screen writes ignore their errors.
@@ -300,14 +310,18 @@ fn display(avoid: &[usize], cpu: usize, size: &str, thresh_ns: u64, keep: usize)
 
     let smi0 = platform::smi_count();
     let mut drain = Drain { next: 0, keep, c: Collected::default(), recent: VecDeque::new() };
-    let mut stdout = io::stdout();
-    let mut view = View::new();
+    let (mut screen, fd): (Box<dyn io::Write>, _) = if on_stderr {
+        (Box::new(io::stderr()), libc::STDERR_FILENO)
+    } else {
+        (Box::new(io::stdout()), libc::STDOUT_FILENO)
+    };
+    let mut view = View::new(fd);
     let mut out = String::new();
     let keys = Keys::new();
     let mut paused = false;
     let (mut status, mut periodic, mut nsamples) = (String::new(), None, 0u64);
     // alternate screen, so the final report lands on the normal one
-    let _ = write!(stdout, "\x1b[?1049h\x1b[?25l");
+    let _ = write!(screen, "\x1b[?1049h\x1b[?25l");
     let started = Instant::now();
     let (mut prev, mut prev_t) = (snapshot(), started);
     view.render(
@@ -315,8 +329,8 @@ fn display(avoid: &[usize], cpu: usize, size: &str, thresh_ns: u64, keep: usize)
         &h,
         &Frame { tot: &totals(&prev), up: Duration::ZERO, recent: &[], paused, status: &status },
     );
-    let _ = stdout.write_all(out.as_bytes());
-    let _ = stdout.flush();
+    let _ = screen.write_all(out.as_bytes());
+    let _ = screen.flush();
     while !stopped() {
         let deadline = prev_t + REFRESH;
         let mut toggled = false;
@@ -367,12 +381,12 @@ fn display(avoid: &[usize], cpu: usize, size: &str, thresh_ns: u64, keep: usize)
                 &h,
                 &Frame { tot: &totals(&prev), up, recent: &recent(RING), paused, status: &status },
             );
-            let _ = stdout.write_all(out.as_bytes());
-            let _ = stdout.flush();
+            let _ = screen.write_all(out.as_bytes());
+            let _ = screen.flush();
         }
     }
-    let _ = write!(stdout, "\x1b[?25h\x1b[?1049l");
-    let _ = stdout.flush();
+    let _ = write!(screen, "\x1b[?25h\x1b[?1049l");
+    let _ = screen.flush();
     // on q or Ctrl-C the loop runs up to one more publish window: wait for
     // finish(), which comes after it, so the last outliers are drained too
     while !DONE.load(Acquire) {

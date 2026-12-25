@@ -106,7 +106,7 @@ defaults to 3000 ns.
 | `--pingpong CPU` | partner CPU for the round-trip mode |
 | `--huge PAGES` | buffer pages: `auto` (default: hugetlb pages if reserved, else normal pages with THP), `2M` or `1G` (reserved hugetlb pages of that size, or an error saying how many to reserve), `none` (4K pages, THP off) |
 | `--mem-node N` | put the buffers on NUMA node N instead of the measured CPU's own, to measure a remote node |
-| `--json FILE` | write the whole report to FILE as JSON; `-` for stdout, which then holds the JSON alone |
+| `--json FILE` | write the whole report to FILE as JSON; `-` for stdout, which then holds the JSON alone (`top` then draws its live view on stderr) |
 | `--tracemark` | write every outlier to the ftrace buffer (`trace_marker`) |
 | `--breaktrace US` | at the first outlier of at least US microseconds: write a marker, stop ftrace (`tracing_on` = 0) and end the run |
 | `-V`, `--version` | print the version |

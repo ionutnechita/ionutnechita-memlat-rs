@@ -429,7 +429,9 @@ fn top(prog: &str, a: &[String]) {
     platform::warn_tsc();
     let cpu = c.cpus[0];
     platform::install_signal_handlers();
-    let display = top::spawn_display(c.all_cpus(), cpu, c.size_str.clone(), c.thresh_ns, c.keep);
+    // --json - puts the JSON alone on stdout: the live view moves to stderr
+    let on_stderr = c.json.as_deref() == Some("-");
+    let display = top::spawn_display(c.all_cpus(), cpu, c.size_str.clone(), c.thresh_ns, c.keep, on_stderr);
     platform::block_signals();
     let pp = c.partner.map(|_| Arc::new(pingpong::Shared::new()));
     let partner = c.partner.zip(pp.clone()).map(|(cpu, s)| spawn_partner(cpu, c.fifo, s, None));

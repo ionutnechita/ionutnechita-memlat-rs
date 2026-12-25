@@ -44,7 +44,7 @@ pub fn help_text(prog: &str) -> String {
 options:
   --log FILE       write every kept outlier to FILE as CSV
   --json FILE      write the whole report to FILE as JSON; - for stdout,
-                   which then holds the JSON alone
+                   which then holds the JSON alone (top draws on stderr)
   --fifo PRIO      run the loop as SCHED_FIFO PRIO (1-98); ktimers/N, irq_work/N
                    and rcuc/N of the measured cpus are lifted above it for the run
   --keep N         outliers kept per cpu (default {DEFAULT_KEEP})
