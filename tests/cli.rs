@@ -65,12 +65,23 @@ fn invalid_values_say_why() {
         ("c2c 0", "c2c needs at least two cpus"),
         // preallocated per cpu: far more than any machine has, too
         ("benchmark 0 512K 1 --keep 100000000000000", "the kept outliers (--keep)"),
-        ("benchmark 0 1 --pingpong 1 --keep 100000000000000", "the kept outliers (--keep)"),
         ("benchmark 0 512K 1 --keep 18446744073709551615", "invalid keep"),
-        ("c2c 0,1 100000000000000", "round trips per pair need"),
         ("c2c 0,1 18446744073709551615", "invalid round trips per pair"),
     ];
     for (args, msg) in cases {
+        let o = memlat(args);
+        assert_eq!(o.status.code(), Some(1), "{args}");
+        assert!(stderr(&o).contains(msg), "{args}: {}", stderr(&o));
+    }
+    // checked after the cpus: with a single one, cpu 1 is what is reported
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        return;
+    }
+    let two_cpus = [
+        ("benchmark 0 1 --pingpong 1 --keep 100000000000000", "the kept outliers (--keep)"),
+        ("c2c 0,1 100000000000000", "round trips per pair need"),
+    ];
+    for (args, msg) in two_cpus {
         let o = memlat(args);
         assert_eq!(o.status.code(), Some(1), "{args}");
         assert!(stderr(&o).contains(msg), "{args}: {}", stderr(&o));
