@@ -457,6 +457,9 @@ fn top(prog: &str, a: &[String]) {
     }
     finished(boost.as_mut());
     let got = top::finish(display);
+    // everything is restored: the report may end on SIGPIPE like the others
+    // (block_signals() above left it blocked on this thread)
+    platform::unblock_sigpipe();
     let note = if got.missed > 0 { format!(" ({} not kept)", got.missed) } else { String::new() };
     let numa = numa_note(cpu, map.as_ref());
     let run = CpuRun { cpu, lines, pages, numa, r, outs: got.outs, note, newest: true, tsc_read_ns };

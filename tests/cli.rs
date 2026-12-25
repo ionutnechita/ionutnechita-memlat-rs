@@ -98,6 +98,57 @@ fn closed_stdout_ends_quietly() {
     }
 }
 
+// `memlat top ... | head` on a terminal: the display thread must outlive the
+// reader. Killed by SIGPIPE at its next frame, it left stdin without echo
+// (and the kernel threads lifted by --fifo where they were).
+#[test]
+fn top_outlives_its_reader() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::ExitStatusExt;
+    use std::ptr::null_mut;
+
+    let echo = |fd: &OwnedFd| {
+        // SAFETY: termios is plain integers, filled in by tcgetattr
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is an open terminal, t is a valid termios
+        assert_eq!(unsafe { libc::tcgetattr(fd.as_raw_fd(), &mut t) }, 0);
+        t.c_lflag & libc::ECHO != 0
+    };
+    let (mut pty, mut fds) = ([0; 2], [0; 2]);
+    // SAFETY: room for the two descriptors each call returns; null for the
+    // name, the settings and the window size
+    unsafe {
+        assert_eq!(libc::openpty(&mut pty[0], &mut pty[1], null_mut(), null_mut(), null_mut()), 0);
+        assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+    }
+    // SAFETY: the four descriptors were just opened and are owned here
+    let (_master, tty, read, write) = unsafe {
+        (
+            OwnedFd::from_raw_fd(pty[0]),
+            OwnedFd::from_raw_fd(pty[1]),
+            OwnedFd::from_raw_fd(fds[0]),
+            OwnedFd::from_raw_fd(fds[1]),
+        )
+    };
+    assert!(echo(&tty));
+    drop(read);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_memlat"))
+        .args(["top", "0", "1M", "--huge", "none"])
+        .stdin(tty.try_clone().expect("dup"))
+        .stdout(write)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run memlat");
+    // long enough for the first frames to hit the closed pipe
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // SAFETY: signals the child just spawned, which has not been waited for
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    let status = child.wait().expect("wait");
+    assert!(echo(&tty), "terminal left without echo");
+    // the report, written once everything is restored, ends it quietly
+    assert_eq!(status.signal(), Some(libc::SIGPIPE), "{status:?}");
+}
+
 // without root, ftrace is out of reach: say so before measuring anything
 #[test]
 fn ftrace_needs_access() {

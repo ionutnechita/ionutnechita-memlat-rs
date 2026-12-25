@@ -266,6 +266,10 @@ fn live_period(outs: &VecDeque<Outlier>) -> Option<String> {
 }
 
 fn display(avoid: &[usize], cpu: usize, size: &str, thresh_ns: u64, keep: usize) -> Collected {
+    // a reader of stdout that goes away (`memlat top ... | head`) must not
+    // kill the process here: the terminal settings and the kernel thread
+    // priorities would stay changed. The screen writes ignore their errors.
+    platform::block_sigpipe();
     platform::avoid_cpus(avoid);
     let tpn = loop {
         let bits = SHARED.tpn_bits.load(Acquire);

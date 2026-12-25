@@ -40,6 +40,28 @@ pub fn default_sigpipe() {
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
 }
 
+// For a thread whose writes must not end the process while the terminal
+// and the kernel threads are changed (the display of `top`): with SIGPIPE
+// blocked a write to a closed pipe fails with EPIPE again.
+pub fn block_sigpipe() {
+    mask_sigpipe(libc::SIG_BLOCK);
+}
+
+// back to ending quietly on a closed pipe, for a thread that had it blocked
+pub fn unblock_sigpipe() {
+    mask_sigpipe(libc::SIG_UNBLOCK);
+}
+
+fn mask_sigpipe(how: libc::c_int) {
+    // SAFETY: sigset_t is filled by sigemptyset before use; null for the old mask
+    unsafe {
+        let mut set: libc::sigset_t = mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGPIPE);
+        libc::pthread_sigmask(how, &set, ptr::null_mut());
+    }
+}
+
 // once the measurement is over: Ctrl-C ends the report at once
 pub fn default_signals() {
     // SAFETY: restores the default disposition, no handler involved
