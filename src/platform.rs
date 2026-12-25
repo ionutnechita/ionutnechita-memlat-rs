@@ -274,6 +274,30 @@ pub fn memory_shortfall(size: u64, count: u64, m: &MemInfo) -> Option<String> {
     ))
 }
 
+// Memory a benchmark allocates up front besides the buffers, in bytes and
+// always from normal pages: per measured CPU the kept outliers (--keep) and,
+// while its chase cycle is built, a table of one u64 per cache line.
+pub fn side_memory(size: u64, count: u64, keep: u64) -> u64 {
+    let table = (size / crate::measure::LINE as u64).saturating_mul(mem::size_of::<u64>() as u64);
+    let kept = keep.saturating_mul(mem::size_of::<crate::measure::Outlier>() as u64);
+    table.saturating_add(kept).saturating_mul(count)
+}
+
+// Why `bytes` of normal memory for `what` cannot be allocated on top of
+// `buffers` bytes of it, if they cannot: like the buffers, they are written
+// up front and would end in the OOM killer.
+pub fn alloc_shortfall(what: &str, bytes: u64, buffers: u64, available: u64) -> Option<String> {
+    let left = available.saturating_sub(buffers);
+    (bytes > left).then(|| {
+        let beside = if buffers > 0 { " beside the buffers" } else { "" };
+        format!(
+            "{what} need {:.2} GiB{beside}, but only {:.2} GiB is available (MemAvailable)",
+            gib(bytes),
+            gib(left)
+        )
+    })
+}
+
 // free hugetlb pages of `page` bytes, from sysfs; None if the kernel or the
 // CPU has no such page size
 pub fn free_hugetlb(page: u64) -> Option<u64> {
@@ -398,7 +422,9 @@ pub fn smi_count() -> Option<u32> {
 mod tests {
     use super::missing_tsc_flags;
 
-    use super::{MemInfo, hugetlb_shortfall_in, memory_shortfall, parse_meminfo};
+    use super::{
+        MemInfo, alloc_shortfall, hugetlb_shortfall_in, memory_shortfall, parse_meminfo, side_memory,
+    };
 
     const MEMINFO: &str = "MemTotal:       32000000 kB\nMemFree:         1000000 kB\n\
         MemAvailable:   16000000 kB\nHugePages_Total:     512\nHugePages_Free:      256\n\
@@ -439,6 +465,32 @@ mod tests {
         assert!(memory_shortfall(u64::MAX, 2, &m).is_some());
         let one = memory_shortfall(32 << 30, 1, &m).unwrap();
         assert!(one.starts_with("1 buffer of 32.00 GiB needs 32.00 GiB"), "{one}");
+    }
+
+    // --keep and the chase tables used to be left out of the check: a large
+    // --keep got the process OOM-killed while its outlier buffer was filled
+    #[test]
+    fn side_allocations() {
+        let g = 1u64 << 30;
+        // 16G buffer: 2^28 lines, 8 bytes each; 65536 outliers of 32 bytes
+        assert_eq!(side_memory(16 * g, 1, 65536), 2 * g + (2 << 20));
+        assert_eq!(side_memory(16 * g, 2, 0), 4 * g);
+        // ping-pong: no buffer, only the outliers
+        assert_eq!(side_memory(0, 1, 1 << 20), 32 << 20);
+        assert_eq!(side_memory(u64::MAX, 2, u64::MAX), u64::MAX);
+
+        assert_eq!(alloc_shortfall("x", 2 * g, 0, 2 * g), None);
+        assert_eq!(alloc_shortfall("x", 2 * g, 6 * g, 8 * g), None);
+        let m = alloc_shortfall("the kept outliers", 3 * g, 6 * g, 8 * g).unwrap();
+        assert_eq!(
+            m,
+            "the kept outliers need 3.00 GiB beside the buffers, but only 2.00 GiB is available (MemAvailable)"
+        );
+        let m = alloc_shortfall("the samples", 3 * g, 0, g).unwrap();
+        assert_eq!(m, "the samples need 3.00 GiB, but only 1.00 GiB is available (MemAvailable)");
+        // buffers on hugetlb pages take nothing from MemAvailable
+        assert!(alloc_shortfall("x", u64::MAX, 0, g).is_some());
+        assert!(alloc_shortfall("x", 1, 2 * g, g).is_some());
     }
 
     #[test]

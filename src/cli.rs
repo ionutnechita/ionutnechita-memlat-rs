@@ -2,7 +2,7 @@
 // function returns a Result, and main() turns an Error into help text or a
 // message and the exit code, so the parsing can be unit tested.
 
-use crate::measure::{LINE, Pages};
+use crate::measure::{LINE, Outlier, Pages};
 
 pub const DEFAULT_KEEP: usize = 1 << 16;
 pub const DEFAULT_THRESH_NS: u64 = 3000;
@@ -127,6 +127,16 @@ fn num<T: std::str::FromStr>(s: &str, what: &str) -> Result<T> {
     s.parse().or_else(|_| invalid(format!("invalid {what}: {s}")))
 }
 
+// a count of preallocated elements of type T: a Vec holds at most
+// isize::MAX bytes and panics beyond that
+fn count_of<T>(s: &str, what: &str) -> Result<usize> {
+    let n: usize = num(s, what)?;
+    match n.checked_mul(std::mem::size_of::<T>()) {
+        Some(bytes) if bytes <= isize::MAX as usize => Ok(n),
+        _ => invalid(format!("invalid {what}: {s} is too large")),
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Opts {
     pub log: Option<String>,
@@ -202,7 +212,7 @@ pub fn options(args: &[String]) -> Result<(Opts, Vec<String>)> {
                 }
                 o.fifo = Some(p);
             }
-            "keep" => o.keep = num(&value, "keep")?,
+            "keep" => o.keep = count_of::<Outlier>(&value, "keep")?,
             "mem-node" => {
                 let n: usize = num(&value, "numa node")?;
                 if n >= crate::platform::MAX_NODES {
@@ -351,7 +361,7 @@ pub fn c2c(args: &[String]) -> Result<C2c> {
         return invalid("c2c needs at least two cpus");
     }
     let samples = match pos.get(1) {
-        Some(s) => num(s, "round trips per pair")?,
+        Some(s) => count_of::<u64>(s, "round trips per pair")?,
         None => C2C_SAMPLES,
     };
     if pos.len() > 2 {
@@ -434,6 +444,8 @@ mod tests {
         assert_eq!(options(&args("--huge=none")).unwrap().0.pages, Pages::Small);
         assert_eq!(options(&args("--mem-node 1")).unwrap().0.mem_node, Some(1));
         assert_eq!(options(&args("--json -")).unwrap().0.json.as_deref(), Some("-"));
+        // the largest --keep a Vec can hold (32 bytes per outlier)
+        assert_eq!(options(&args("--keep 288230376151711743")).unwrap().0.keep, (isize::MAX as usize) / 32);
         assert_eq!(options(&args("2 -h")), Err(Error::Help));
         assert_eq!(options(&args("--help")), Err(Error::Help));
         assert_eq!(options(&args("2 --version")), Err(Error::Version));
@@ -443,6 +455,8 @@ mod tests {
             "--fifo 99",
             "--fifo x",
             "--keep -1",
+            "--keep 18446744073709551615",
+            "--keep 288230376151711744",
             "--log",
             "--bogus 1",
             "--pingpong x",
@@ -511,6 +525,9 @@ mod tests {
         let c = c2c(&args("0,8 5 --fifo 2 --log m.csv")).unwrap();
         assert_eq!((c.samples, c.fifo, c.log.as_deref()), (100, Some(2), Some("m.csv")));
         assert!(matches!(c2c(&args("3")), Err(Error::Invalid(_))));
+        // used to panic with "capacity overflow" when the samples were allocated
+        let Err(Error::Invalid(m)) = c2c(&args("0,1 18446744073709551615")) else { panic!() };
+        assert!(m.contains("too large"), "{m}");
         assert_eq!(c2c(&args("")), Err(Error::Usage));
         assert_eq!(c2c(&args("0-3 100 7")), Err(Error::Usage));
     }

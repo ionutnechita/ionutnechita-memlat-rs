@@ -97,29 +97,42 @@ fn or_exit<T>(prog: &str, r: cli::Result<T>) -> T {
     }
 }
 
-// buffers that do not fit in memory would be OOM-killed while populated
-fn check_memory(size: usize, count: usize, pages: Pages) {
-    if size == 0 {
-        return;
+fn exit_if(shortfall: Option<String>) {
+    if let Some(msg) = shortfall {
+        eprintln!("{msg}");
+        process::exit(1);
     }
+}
+
+// Buffers that do not fit in memory would be OOM-killed while populated, and
+// so would what is allocated beside them: the outliers kept per CPU (--keep)
+// and the tables the chase cycles are built from.
+fn check_memory(size: usize, count: usize, pages: Pages, keep: usize) {
+    let what = if size == 0 {
+        "the kept outliers (--keep)"
+    } else {
+        "the kept outliers (--keep) and the tables for building the chase cycles"
+    };
+    let side = platform::side_memory(size as u64, count as u64, keep as u64);
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| platform::parse_meminfo(&s));
     // explicit hugetlb pages: they must be reserved, MemAvailable is no help
-    if let Some(page) = pages.hugetlb() {
-        if let Some(msg) = platform::hugetlb_shortfall(size as u64, count as u64, page as u64) {
-            eprintln!("{msg}");
-            process::exit(1);
+    if let Some(page) = pages.hugetlb().filter(|_| size > 0) {
+        exit_if(platform::hugetlb_shortfall(size as u64, count as u64, page as u64));
+        if let Some(m) = meminfo {
+            exit_if(platform::alloc_shortfall(what, side, 0, m.available));
         }
         return;
     }
-    let Some(m) = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| platform::parse_meminfo(&s))
-    else {
+    let Some(m) = meminfo else {
         return;
     };
     // 4K pages: the free hugetlb pages are no use
     let m = if pages == Pages::Small { platform::MemInfo { huge_free: 0, ..m } } else { m };
-    if let Some(msg) = platform::memory_shortfall(size as u64, count as u64, &m) {
-        eprintln!("{msg}");
-        process::exit(1);
-    }
+    exit_if(platform::memory_shortfall(size as u64, count as u64, &m));
+    // buffers that fit in the free hugetlb pages leave MemAvailable alone
+    let buffers = (size as u64).saturating_mul(count as u64);
+    let normal = if buffers <= m.huge_free { 0 } else { buffers };
+    exit_if(platform::alloc_shortfall(what, side, normal, m.available));
 }
 
 // --mem-node must name an online node with memory
@@ -335,7 +348,7 @@ fn check_trace(c: &Config) {
 fn benchmark(prog: &str, a: &[String]) {
     let (c, secs) = or_exit(prog, cli::benchmark(a));
     check_cpus(prog, &c.all_cpus());
-    check_memory(c.size, c.cpus.len(), c.pages);
+    check_memory(c.size, c.cpus.len(), c.pages, c.keep);
     check_node(c.mem_node);
     check_trace(&c);
     platform::warn_tsc();
@@ -409,7 +422,8 @@ fn benchmark(prog: &str, a: &[String]) {
 fn top(prog: &str, a: &[String]) {
     let c = or_exit(prog, cli::top(a));
     check_cpus(prog, &c.all_cpus());
-    check_memory(c.size, 1, c.pages);
+    // --keep only caps a vector that grows with the outliers here
+    check_memory(c.size, 1, c.pages, 0);
     check_node(c.mem_node);
     check_trace(&c);
     platform::warn_tsc();
@@ -453,6 +467,11 @@ fn top(prog: &str, a: &[String]) {
 fn c2c(prog: &str, a: &[String]) {
     let cli::C2c { cpus, samples, fifo, log, json } = or_exit(prog, cli::c2c(a));
     check_cpus(prog, &cpus);
+    // one u64 per round trip, written as they are measured
+    if let Some(m) = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| platform::parse_meminfo(&s)) {
+        let bytes = (samples as u64).saturating_mul(std::mem::size_of::<u64>() as u64);
+        exit_if(platform::alloc_shortfall(&format!("{samples} round trips per pair"), bytes, 0, m.available));
+    }
     platform::warn_tsc();
     platform::install_signal_handlers();
     platform::avoid_cpus(&cpus);

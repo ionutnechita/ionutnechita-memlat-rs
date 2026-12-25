@@ -11,6 +11,12 @@ All notable changes to this project are documented here. The format follows
 - The outlier threshold was rounded down when converted to TSC ticks, so an
   iteration just below it was reported as an outlier (2999 ns listed under
   `outliers >= 3000 ns`). It is rounded up now, like the histogram bounds.
+- A large `--keep`, or a large number of round trips for `c2c`, got the
+  process OOM-killed (or aborted with "capacity overflow") while the memory
+  for them was filled. They are now part of the check against MemAvailable,
+  together with the table each chase cycle is built from (one eighth of the
+  buffer size, which the check for the buffers left out), and refused with a
+  message.
 
 ## [0.2.0] - 2026-11-20
 

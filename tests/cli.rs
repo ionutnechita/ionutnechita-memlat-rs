@@ -63,6 +63,12 @@ fn invalid_values_say_why() {
         // far more than any machine running the tests has
         ("benchmark 0 1000000G 1", "is available"),
         ("c2c 0", "c2c needs at least two cpus"),
+        // preallocated per cpu: far more than any machine has, too
+        ("benchmark 0 512K 1 --keep 100000000000000", "the kept outliers (--keep)"),
+        ("benchmark 0 1 --pingpong 1 --keep 100000000000000", "the kept outliers (--keep)"),
+        ("benchmark 0 512K 1 --keep 18446744073709551615", "invalid keep"),
+        ("c2c 0,1 100000000000000", "round trips per pair need"),
+        ("c2c 0,1 18446744073709551615", "invalid round trips per pair"),
     ];
     for (args, msg) in cases {
         let o = memlat(args);
