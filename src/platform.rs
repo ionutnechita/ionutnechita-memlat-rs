@@ -32,6 +32,14 @@ pub fn install_signal_handlers() {
     }
 }
 
+// `memlat ... | head`: when the reader goes away, end quietly like any
+// filter. Rust starts with SIGPIPE ignored, so a println! to the closed pipe
+// would panic instead, which is an abort (with a core dump) in this build.
+pub fn default_sigpipe() {
+    // SAFETY: restores the default disposition, no handler involved
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+}
+
 // once the measurement is over: Ctrl-C ends the report at once
 pub fn default_signals() {
     // SAFETY: restores the default disposition, no handler involved

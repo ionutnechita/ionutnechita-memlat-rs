@@ -510,6 +510,7 @@ fn finished(boost: Option<&mut platform::Boost>) {
 }
 
 fn main() {
+    platform::default_sigpipe();
     let args: Vec<String> = env::args().collect();
     let prog = args.first().map_or("memlat", String::as_str);
     match args.get(1).map(String::as_str) {

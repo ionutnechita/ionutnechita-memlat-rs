@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
 - `c2c` ignored Ctrl-C (and SIGTERM) until the pair being measured was done,
   which takes long with many round trips per pair. It now stops within
   milliseconds; the pair that was cut short is left out of the matrix.
+- Piping the output to a command that stops reading (`memlat ... | head`)
+  ended in a panic message and an abort with a core dump. The process now
+  ends quietly on SIGPIPE.
 
 ## [0.2.0] - 2026-11-20
 

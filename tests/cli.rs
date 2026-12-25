@@ -77,6 +77,27 @@ fn invalid_values_say_why() {
     }
 }
 
+// `memlat ... | head`: with the reader gone the process ends on SIGPIPE like
+// any filter; it used to panic in println!, which aborts (and dumps core)
+#[test]
+fn closed_stdout_ends_quietly() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::ExitStatusExt;
+
+    for args in ["--help", "--version"] {
+        let mut fds = [0; 2];
+        // SAFETY: fds has room for the two descriptors pipe() returns
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: both descriptors were just opened by pipe() and are owned here
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        drop(read);
+        let o =
+            Command::new(env!("CARGO_BIN_EXE_memlat")).arg(args).stdout(write).output().expect("run memlat");
+        assert_eq!(o.status.signal(), Some(libc::SIGPIPE), "{args}: {:?}", o.status);
+        assert!(stderr(&o).is_empty(), "{args}: {}", stderr(&o));
+    }
+}
+
 // without root, ftrace is out of reach: say so before measuring anything
 #[test]
 fn ftrace_needs_access() {
