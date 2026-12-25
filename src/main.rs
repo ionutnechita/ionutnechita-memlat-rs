@@ -457,11 +457,13 @@ fn top(prog: &str, a: &[String]) {
     if let Some(t) = partner {
         let _ = t.join();
     }
-    finished(boost.as_mut());
+    // the terminal first: until the display thread has put it back, another
+    // Ctrl-C must still only ask to stop
     let got = top::finish(display);
-    // everything is restored: the report may end on SIGPIPE like the others
-    // (block_signals() above left it blocked on this thread)
-    platform::unblock_sigpipe();
+    finished(boost.as_mut());
+    // everything is restored: the report may end on Ctrl-C or SIGPIPE like
+    // the others (block_signals() above left them blocked on this thread)
+    platform::unblock_signals();
     let note = if got.missed > 0 { format!(" ({} not kept)", got.missed) } else { String::new() };
     let numa = numa_note(cpu, map.as_ref());
     let run = CpuRun { cpu, lines, pages, numa, r, outs: got.outs, note, newest: true, tsc_read_ns };

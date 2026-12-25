@@ -160,6 +160,93 @@ fn top_outlives_its_reader() {
     assert_eq!(status.signal(), Some(libc::SIGPIPE), "{status:?}");
 }
 
+// Ctrl-C held down, or pressed twice: the first one ends the measurement,
+// the ones after it must not end the process before the display thread has
+// put the terminal settings back.
+#[test]
+fn top_restores_terminal_on_repeated_sigint() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::ptr::null_mut;
+    use std::time::{Duration, Instant};
+
+    let echo = |fd: &OwnedFd| {
+        // SAFETY: termios is plain integers, filled in by tcgetattr
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is an open terminal, t is a valid termios
+        assert_eq!(unsafe { libc::tcgetattr(fd.as_raw_fd(), &mut t) }, 0);
+        t.c_lflag & libc::ECHO != 0
+    };
+    let mut pty = [0; 2];
+    // SAFETY: room for the two descriptors; null for the name, the settings
+    // and the window size
+    assert_eq!(unsafe { libc::openpty(&mut pty[0], &mut pty[1], null_mut(), null_mut(), null_mut()) }, 0);
+    // SAFETY: the two descriptors were just opened and are owned here
+    let (_master, tty) = unsafe { (OwnedFd::from_raw_fd(pty[0]), OwnedFd::from_raw_fd(pty[1])) };
+    assert!(echo(&tty));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_memlat"))
+        .args(["top", "0", "1M", "--huge", "none"])
+        .stdin(tty.try_clone().expect("dup"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run memlat");
+    // 2 s settle, then the view is up and stdin without echo
+    std::thread::sleep(Duration::from_millis(2600));
+    assert!(!echo(&tty), "top did not take the terminal");
+    let end = Instant::now() + Duration::from_secs(2);
+    while child.try_wait().expect("wait").is_none() && Instant::now() < end {
+        // SAFETY: signals the child just spawned, which has not been waited for
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(echo(&tty), "terminal left without echo");
+}
+
+// The report can take long (here: forever, its --log is a FIFO nobody
+// reads). Once the measurement is over Ctrl-C has to end it, in top too.
+#[test]
+fn top_report_ends_on_sigint() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    let fifo = format!("{}/top-report-{}.fifo", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let path = std::ffi::CString::new(fifo.as_str()).expect("path");
+    let _ = std::fs::remove_file(&fifo);
+    // SAFETY: path is a valid C string
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_memlat"))
+        .args(["top", "0", "1M", "--huge", "none", "--log", &fifo])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run memlat");
+    let pid = child.id() as libc::pid_t;
+    let signal = |sig| {
+        // SAFETY: signals the child spawned above, still running and not reaped
+        unsafe { libc::kill(pid, sig) };
+    };
+    std::thread::sleep(Duration::from_millis(2600));
+    // ends the measurement; the report then blocks opening the FIFO
+    signal(libc::SIGTERM);
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(child.try_wait().expect("wait").is_none(), "the report did not wait for the FIFO");
+    signal(libc::SIGINT);
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut status = None;
+    while status.is_none() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+        status = child.try_wait().expect("wait");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&fifo);
+    let status = status.expect("Ctrl-C during the report was ignored");
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
+}
+
 // without root, ftrace is out of reach: say so before measuring anything
 #[test]
 fn ftrace_needs_access() {

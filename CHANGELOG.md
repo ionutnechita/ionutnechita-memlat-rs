@@ -26,6 +26,13 @@ All notable changes to this project are documented here. The format follows
 - `memlat top ... --json -` drew the live view on stdout, in front of the
   JSON, so the output could not be parsed. With `--json -` the view is now
   drawn on stderr and stdout holds the JSON alone, as documented.
+- `top`: a second Ctrl-C right after the first (or Ctrl-C held down) ended
+  the process before the display thread had restored the terminal, which
+  was left without echo. The terminal is now restored before Ctrl-C gets
+  its default action back.
+- `top`: Ctrl-C and SIGTERM were ignored while the final report was written
+  (they stayed blocked on the main thread), so a long report could only be
+  ended with SIGKILL. They end it at once now, as in `benchmark`.
 
 ## [0.2.0] - 2026-11-20
 

@@ -47,11 +47,6 @@ pub fn block_sigpipe() {
     mask_sigpipe(libc::SIG_BLOCK);
 }
 
-// back to ending quietly on a closed pipe, for a thread that had it blocked
-pub fn unblock_sigpipe() {
-    mask_sigpipe(libc::SIG_UNBLOCK);
-}
-
 fn mask_sigpipe(how: libc::c_int) {
     // SAFETY: sigset_t is filled by sigemptyset before use; null for the old mask
     unsafe {
@@ -73,11 +68,21 @@ pub fn default_signals() {
 
 // for measurement threads: signals go to the other threads instead
 pub fn block_signals() {
+    mask_signals(libc::SIG_BLOCK);
+}
+
+// for a thread that had them blocked, once it is the one left to take them:
+// Ctrl-C and a closed pipe end the process again
+pub fn unblock_signals() {
+    mask_signals(libc::SIG_UNBLOCK);
+}
+
+fn mask_signals(how: libc::c_int) {
     // SAFETY: sigset_t is filled by sigfillset before use; null for the old mask
     unsafe {
         let mut set: libc::sigset_t = mem::zeroed();
         libc::sigfillset(&mut set);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, ptr::null_mut());
+        libc::pthread_sigmask(how, &set, ptr::null_mut());
     }
 }
 
