@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
   together with the table each chase cycle is built from (one eighth of the
   buffer size, which the check for the buffers left out), and refused with a
   message.
+- `c2c` ignored Ctrl-C (and SIGTERM) until the pair being measured was done,
+  which takes long with many round trips per pair. It now stops within
+  milliseconds; the pair that was cut short is left out of the matrix.
 
 ## [0.2.0] - 2026-11-20
 

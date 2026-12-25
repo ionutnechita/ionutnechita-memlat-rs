@@ -62,17 +62,31 @@ impl Shared {
     }
 }
 
+// round trips between two looks at the stop flag in sample(): a few ms
+const STOP_EVERY: usize = 1 << 16;
+
 impl Shared {
-    // one TSC delta per round trip into `out`, timer overhead included
-    pub fn sample(&self, out: &mut [u64]) {
+    // One TSC delta per round trip into `out`, timer overhead included.
+    // `stop` is asked every STOP_EVERY round trips, outside the timed ones,
+    // so that Ctrl-C does not have to wait for a long run; returns how many
+    // round trips were taken (out.len() unless stopped).
+    pub fn sample(&self, out: &mut [u64], stop: impl Fn() -> bool) -> usize {
         let mut p = self.pinger();
-        let mut prev = fenced_tsc();
-        for o in out.iter_mut() {
-            p.step();
-            let t = fenced_tsc();
-            *o = t - prev;
-            prev = t;
+        let mut taken = 0;
+        for chunk in out.chunks_mut(STOP_EVERY) {
+            if stop() {
+                break;
+            }
+            let mut prev = fenced_tsc();
+            for o in chunk.iter_mut() {
+                p.step();
+                let t = fenced_tsc();
+                *o = t - prev;
+                prev = t;
+            }
+            taken += chunk.len();
         }
+        taken
     }
 }
 
@@ -90,5 +104,43 @@ impl Work for Ping<'_> {
         self.s.ping.0.store(self.v, Release);
         while self.s.pong.0.load(Acquire) != self.v {}
         self.v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    // sample() used to ignore the stop flag: Ctrl-C during `c2c` with many
+    // round trips per pair did nothing until the pair was done
+    #[test]
+    fn sample_stops_when_asked() {
+        if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+            return; // the spin loops need a CPU each
+        }
+        let s = Shared::new();
+        let mut out = vec![0u64; 3 * STOP_EVERY + 5];
+        std::thread::scope(|sc| {
+            sc.spawn(|| s.partner());
+            let asked = Cell::new(0);
+            let stop = || {
+                asked.set(asked.get() + 1);
+                asked.get() > 2
+            };
+            assert_eq!(s.sample(&mut out, stop), 2 * STOP_EVERY);
+            assert!(out[..2 * STOP_EVERY].iter().all(|&d| d > 0));
+            assert!(out[2 * STOP_EVERY..].iter().all(|&d| d == 0));
+            s.stop();
+        });
+
+        // never stopped: every round trip is taken, the last short chunk too
+        let s = Shared::new();
+        std::thread::scope(|sc| {
+            sc.spawn(|| s.partner());
+            assert_eq!(s.sample(&mut out, || false), out.len());
+            assert!(out.iter().all(|&d| d > 0));
+            s.stop();
+        });
     }
 }

@@ -30,12 +30,13 @@ fn sysfs(cpu: usize, path: &str) -> String {
         .map_or_else(|_| "?".to_string(), |s| s.trim().to_string())
 }
 
-// one pair: `a` times `samples` round trips with `b`
-fn measure_pair(a: usize, b: usize, samples: usize, prio: Option<i32>) -> Vec<u64> {
+// one pair: `a` times `samples` round trips with `b`; None if stopped before
+// all of them were taken
+fn measure_pair(a: usize, b: usize, samples: usize, prio: Option<i32>) -> Option<Vec<u64>> {
     let s = Shared::new();
     let ready = Barrier::new(2);
     let mut out = vec![0u64; samples];
-    thread::scope(|sc| {
+    let taken = thread::scope(|sc| {
         sc.spawn(|| {
             platform::block_signals();
             setup_thread(b, prio);
@@ -45,10 +46,11 @@ fn measure_pair(a: usize, b: usize, samples: usize, prio: Option<i32>) -> Vec<u6
         platform::block_signals();
         setup_thread(a, prio);
         ready.wait();
-        s.sample(&mut out);
+        let taken = s.sample(&mut out, platform::stop_requested);
         s.stop();
+        taken
     });
-    out
+    (taken == samples).then_some(out)
 }
 
 fn setup_thread(cpu: usize, prio: Option<i32>) {
@@ -65,20 +67,27 @@ fn setup_thread(cpu: usize, prio: Option<i32>) {
 }
 
 // runs on a scoped thread so the caller's affinity and policy stay as they are
-fn pair_stats(a: usize, b: usize, samples: usize, prio: Option<i32>, tpn: f64, overhead: u64) -> Pair {
+fn pair_stats(
+    a: usize,
+    b: usize,
+    samples: usize,
+    prio: Option<i32>,
+    tpn: f64,
+    overhead: u64,
+) -> Option<Pair> {
     let mut d = thread::scope(|sc| sc.spawn(|| measure_pair(a, b, samples, prio)).join())
-        .unwrap_or_else(|_| std::process::exit(1));
+        .unwrap_or_else(|_| std::process::exit(1))?;
     d.sort_unstable();
     let ns = |t: u64| t.saturating_sub(overhead) as f64 / tpn / 2.0;
     let n = d.len();
-    Pair {
+    Some(Pair {
         a,
         b,
         min: ns(d[0]),
         median: ns(d[n / 2]),
         p99: ns(d[(n * 99 / 100).min(n - 1)]),
         max: ns(d[n - 1]),
-    }
+    })
 }
 
 pub fn run(cpus: &[usize], samples: usize, prio: Option<i32>) -> (Vec<Pair>, f64) {
@@ -90,7 +99,11 @@ pub fn run(cpus: &[usize], samples: usize, prio: Option<i32>) -> (Vec<Pair>, f64
             if platform::stop_requested() {
                 break 'all;
             }
-            pairs.push(pair_stats(a, b, samples, prio, tpn, overhead));
+            // a pair cut short by Ctrl-C is left out, like those not started
+            let Some(pair) = pair_stats(a, b, samples, prio, tpn, overhead) else {
+                break 'all;
+            };
+            pairs.push(pair);
         }
     }
     (pairs, overhead as f64 / tpn)
