@@ -23,12 +23,27 @@ extern "C" fn on_signal(_: libc::c_int) {
     request_stop();
 }
 
+static HANGUP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_hangup(_: libc::c_int) {
+    HANGUP.store(true, Relaxed);
+    request_stop();
+}
+
+// SIGHUP (the terminal went away) ends the process, but like Ctrl-C only
+// after the measurement has stopped and the terminal and the kernel threads
+// are back as they were: default_signals() then lets it take its course.
 pub fn install_signal_handlers() {
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe
+    let hangup = on_hangup as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handlers only store to atomics, which is async-signal-safe
     unsafe {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
+        // ignored under nohup: leave it so
+        if libc::signal(libc::SIGHUP, hangup) == libc::SIG_IGN {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
     }
 }
 
@@ -57,12 +72,22 @@ fn mask_sigpipe(how: libc::c_int) {
     }
 }
 
-// once the measurement is over: Ctrl-C ends the report at once
+// once the measurement is over: Ctrl-C ends the report at once. A hangup
+// that stopped the measurement ends the process here, as it would have done
+// right away without the handler: there is no terminal left to report to.
+// (On a thread that has the signals blocked, at unblock_signals().)
 pub fn default_signals() {
-    // SAFETY: restores the default disposition, no handler involved
+    // SAFETY: restores the default dispositions, no handler involved; raise
+    // sends the signal to this thread
     unsafe {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
         libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        if libc::signal(libc::SIGHUP, libc::SIG_DFL) == libc::SIG_IGN {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
+        if HANGUP.load(Relaxed) {
+            libc::raise(libc::SIGHUP);
+        }
     }
 }
 

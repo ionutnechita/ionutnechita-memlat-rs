@@ -33,6 +33,12 @@ All notable changes to this project are documented here. The format follows
 - `top`: Ctrl-C and SIGTERM were ignored while the final report was written
   (they stayed blocked on the main thread), so a long report could only be
   ended with SIGKILL. They end it at once now, as in `benchmark`.
+- SIGHUP (the terminal closed, the ssh session dropped) killed the process
+  on the spot: `top` left the terminal without echo and on the alternate
+  screen, and with `--fifo` the kernel threads stayed at their lifted
+  priorities. The hangup now stops the measurement like Ctrl-C, everything
+  is restored, and then it ends the process (without a report; under
+  `nohup` it is still ignored).
 
 ## [0.2.0] - 2026-11-20
 

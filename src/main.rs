@@ -485,6 +485,7 @@ fn c2c(prog: &str, a: &[String]) {
     let boost = fifo.map(|prio| platform::Boost::apply(&cpus, prio));
     let (pairs, overhead_ns) = c2c::run(&cpus, samples, fifo);
     drop(boost);
+    platform::default_signals();
     // --json - puts the JSON alone on stdout
     let text = json.as_deref() != Some("-");
     if text {
