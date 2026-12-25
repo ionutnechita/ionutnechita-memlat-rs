@@ -468,13 +468,21 @@ pub struct RunResult {
     pub elapsed_tsc: u64,
 }
 
+// Smallest TSC delta that is at least `ns`:
+//   d / tpn >= ns  <=>  d >= ceil(ns * tpn)
+// Rounded down instead, a delta just below the bound would pass for one at
+// it: an outlier of 2999 ns reported against a threshold of 3000.
+fn ns_to_tsc(ns: u64, tpn: f64) -> u64 {
+    if ns == u64::MAX { u64::MAX } else { (ns as f64 * tpn).ceil() as u64 }
+}
+
 pub fn run<W: Work, S: Sink>(work: &mut W, p: &Params, sink: &mut S) -> RunResult {
     let tpn = p.tpn;
-    let thresh_tsc = (p.thresh_ns as f64 * tpn) as u64;
-    // histogram bounds converted to TSC ticks once, so the loop does no
-    // floating point at all (ns are computed only for outliers):
-    //   d / tpn >= B  <=>  d >= ceil(B * tpn)
-    let bucket_tsc = BUCKET_NS.map(|b| if b == u64::MAX { u64::MAX } else { (b as f64 * tpn).ceil() as u64 });
+    // the threshold and the histogram bounds converted to TSC ticks once, so
+    // the loop does no floating point at all (ns are computed only for
+    // outliers)
+    let thresh_tsc = ns_to_tsc(p.thresh_ns, tpn);
+    let bucket_tsc = BUCKET_NS.map(|b| ns_to_tsc(b, tpn));
     let mut st = Stats::default();
     let mut win_max = 0u64;
     let mut idx;
@@ -600,6 +608,22 @@ mod tests {
         assert!(long >= w.stalls && long <= 2 * w.stalls + 10, "{long} long outliers, {} stalls", w.stalls);
         assert!(st.hist[NBUCKETS - 1] >= w.stalls);
         assert!(st.max_d as f64 / tpn >= stall_ns);
+    }
+
+    // the threshold used to be rounded down: with a 3.1873 GHz TSC, 3000 ns
+    // became 9561 ticks, which is 2999.7 ns
+    #[test]
+    fn bounds_round_up() {
+        for tpn in [0.9973, 1.0, 2.4, 2.9999, 3.1873, 3.3, 4.2001] {
+            for ns in [0, 1, 100, 2999, 3000, 3001, 50_000, 1_000_000_007] {
+                let d = ns_to_tsc(ns, tpn);
+                assert!((d as f64 / tpn) as u64 >= ns, "{ns} ns at {tpn}: {d} ticks");
+                assert!(d == 0 || ((d - 1) as f64 / tpn) < ns as f64, "{ns} ns at {tpn}: {d} ticks");
+            }
+        }
+        assert_eq!(ns_to_tsc(3000, 3.1873), 9562);
+        assert_eq!(ns_to_tsc(u64::MAX, 3.0), u64::MAX);
+        assert_eq!(ns_to_tsc(u64::MAX - 1, 3.0), u64::MAX);
     }
 
     // a sink that returns false ends the run at that publish
