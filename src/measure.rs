@@ -544,18 +544,34 @@ mod tests {
     use super::*;
 
     // Work that spins `stall_tsc` ticks every `every` steps, like a core
-    // stall in the middle of an access
+    // stall in the middle of an access. It also keeps its own count of the
+    // stalls the machine added (the thread was preempted, an interrupt took
+    // long): steps that started at least `gap_tsc` ticks after the one
+    // before, without an injected stall in between. 0 turns that off.
+    #[derive(Default)]
     struct Stalling {
         steps: u64,
         every: u64,
         stall_tsc: u64,
         stalls: u64,
+        gap_tsc: u64,
+        machine_gaps: u64,
+        entered: u64,
+        stalled: bool,
     }
 
     impl Work for Stalling {
         fn step(&mut self) -> u64 {
+            if self.gap_tsc != 0 {
+                let now = rdtsc();
+                if self.steps != 0 && !self.stalled && now.wrapping_sub(self.entered) >= self.gap_tsc {
+                    self.machine_gaps += 1;
+                }
+                self.entered = now;
+            }
             self.steps += 1;
-            if self.steps % self.every == 0 {
+            self.stalled = self.steps % self.every == 0;
+            if self.stalled {
                 let t0 = fenced_tsc();
                 while fenced_tsc() - t0 < self.stall_tsc {}
                 self.stalls += 1;
@@ -589,7 +605,8 @@ mod tests {
     fn run_reports_stalls() {
         let tpn = tsc_per_ns();
         let stall_ns = 100_000.0;
-        let mut w = Stalling { steps: 0, every: 20_000, stall_tsc: (stall_ns * tpn) as u64, stalls: 0 };
+        let stall_tsc = (stall_ns * tpn) as u64;
+        let mut w = Stalling { every: 20_000, stall_tsc, gap_tsc: stall_tsc / 2, ..Stalling::default() };
         let p = Params { tpn, thresh_ns: 50_000, duration_tsc: (200e6 * tpn) as u64, publish_tsc: u64::MAX };
         let mut sink = Record::default();
         let r = run(&mut w, &p, &mut sink);
@@ -603,9 +620,21 @@ mod tests {
         assert_eq!(st.nout, sink.outs.len() as u64);
         assert!(sink.outs.iter().all(|o| o.ns >= p.thresh_ns));
         assert!(sink.outs.windows(2).all(|w| w[0].tsc < w[1].tsc));
-        // the injected stalls, plus at most a few from the machine itself
+        // The injected stalls, plus those of the machine itself. How many
+        // those are depends on the load, so the bound follows what the work
+        // saw: a long interval between two time stamps of the loop spans at
+        // most two steps, one of which then started at least half a stall
+        // late or held an injected stall, and each step is part of at most
+        // two intervals. On an idle machine this is the injected stalls and
+        // a few more.
         let long = sink.outs.iter().filter(|o| o.ns as f64 >= stall_ns).count() as u64;
-        assert!(long >= w.stalls && long <= 2 * w.stalls + 10, "{long} long outliers, {} stalls", w.stalls);
+        let seen = w.stalls + w.machine_gaps;
+        assert!(
+            long >= w.stalls && long <= 2 * seen + 10,
+            "{long} long outliers, {} stalls injected, {} from the machine",
+            w.stalls,
+            w.machine_gaps
+        );
         assert!(st.hist[NBUCKETS - 1] >= w.stalls);
         assert!(st.max_d as f64 / tpn >= stall_ns);
     }
@@ -630,7 +659,7 @@ mod tests {
     #[test]
     fn run_stops_on_publish() {
         let tpn = tsc_per_ns();
-        let mut w = Stalling { steps: 0, every: u64::MAX, stall_tsc: 0, stalls: 0 };
+        let mut w = Stalling { every: u64::MAX, ..Stalling::default() };
         let p = Params { tpn, thresh_ns: u64::MAX, duration_tsc: u64::MAX, publish_tsc: (10e6 * tpn) as u64 };
         let mut sink = Record { stop_after: Some(3), ..Record::default() };
         let r = run(&mut w, &p, &mut sink);
