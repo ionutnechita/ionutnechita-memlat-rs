@@ -433,6 +433,9 @@ fn top(prog: &str, a: &[String]) {
     let on_stderr = c.json.as_deref() == Some("-");
     let display = top::spawn_display(c.all_cpus(), cpu, c.size_str.clone(), c.thresh_ns, c.keep, on_stderr);
     platform::block_signals();
+    // opened first: failing to exits, which must come before the kernel
+    // threads are lifted and the display thread takes the terminal
+    let tracer = tracer(cpu, &c);
     let pp = c.partner.map(|_| Arc::new(pingpong::Shared::new()));
     let partner = c.partner.zip(pp.clone()).map(|(cpu, s)| spawn_partner(cpu, c.fifo, s, None));
     let map = setup(cpu, c.size, c.pages, c.mem_node);
@@ -451,7 +454,7 @@ fn top(prog: &str, a: &[String]) {
     // interrupts from the end of the settle phase; the display thread counts
     // the SMIs, as reading the MSR here would mean an IPI to another CPU
     let mut irq0 = irq::Snapshot::default();
-    let mut sink = Traced { inner: top::Live, tracer: tracer(cpu, &c) };
+    let mut sink = Traced { inner: top::Live, tracer };
     let r = measure_on(map.as_ref(), pp.as_deref(), &p, &mut sink, || irq0 = irq::Snapshot::take());
     let irq1 = irq::Snapshot::take();
     if let Some(t) = partner {
