@@ -261,7 +261,8 @@ fn poisson_quantile(lam: f64, p: f64) -> f64 {
         if k > 0.0 {
             log_fact += f64::ln(k);
         }
-        cdf += (-lam + k * lam.ln() - log_fact).exp();
+        // P(X = 0) = e^-lam; spelled out because 0 * ln(0) is NaN for lam = 0
+        cdf += if k == 0.0 { (-lam).exp() } else { (-lam + k * lam.ln() - log_fact).exp() };
         k += 1.0;
         if 1.0 - cdf <= p || k > lam + 50.0 * lam.sqrt() + 50.0 {
             return k;
@@ -465,6 +466,21 @@ pub fn coincident(per_cpu: &[Vec<(f64, u64)>], window_ns: f64) -> Vec<Coincidenc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poisson_quantiles() {
+        // P(X >= 1) = 1 - e^-1 = 0.63, P(X >= 2) = 0.26, P(X >= 3) = 0.080,
+        // P(X >= 4) = 0.019, P(X >= 5) = 0.0037
+        assert_eq!(poisson_quantile(1.0, 0.5), 2.0);
+        assert_eq!(poisson_quantile(1.0, 0.1), 3.0);
+        assert_eq!(poisson_quantile(1.0, 0.01), 5.0);
+        // nothing expected: one hit is already beyond chance. This used to
+        // come out as 51, through 0 * ln(0) = NaN
+        assert_eq!(poisson_quantile(0.0, 0.01), 1.0);
+        assert_eq!(poisson_quantile(0.0, 1e-9), 1.0);
+        // continuous towards zero
+        assert_eq!(poisson_quantile(1e-12, 0.01), 1.0);
+    }
 
     // xorshift, deterministic
     struct Rng(u64);
