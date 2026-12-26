@@ -264,6 +264,11 @@ fn poisson_quantile(lam: f64, p: f64) -> f64 {
     if lam.is_nan() || lam <= 0.0 {
         return 1.0;
     }
+    // no term of an unbounded count can be computed: the loop below would
+    // not end
+    if lam == f64::INFINITY {
+        return f64::INFINITY;
+    }
     let ln_lam = lam.ln();
     // ln P(X = k), with ln k! summed up to k in ln_fact
     let ln_term = |k: f64, ln_fact: f64| -lam + k * ln_lam - ln_fact;
@@ -551,6 +556,8 @@ mod tests {
         assert_eq!(poisson_quantile(3.0, 2.0), 1.0);
         assert!(poisson_quantile(3.0, 0.0) > 23.0);
         assert!(poisson_quantile(3.0, f64::NAN) >= 1.0);
+        // an unbounded expected count: no number of hits is beyond chance
+        assert_eq!(poisson_quantile(f64::INFINITY, 0.01), f64::INFINITY);
     }
 
     // xorshift, deterministic
