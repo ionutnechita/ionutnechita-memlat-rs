@@ -22,7 +22,8 @@ training, housekeeping work), and picking CPUs for RT tasks.
   one buffer per CPU), followed by a full report.
 - **top**: live terminal view until `q` / Ctrl-C: histogram, max iteration
   time per second, outlier scatter and the newest outliers, then the same
-  report.
+  report. Ctrl-Z gives the terminal back while the job is stopped (the
+  stop itself is then measured as one long iteration).
 - **--pingpong CPU**: the timed step is a cache-line round trip to a partner
   CPU instead of a memory access, which shows stalls of the coherence fabric
   and of either CPU even when nothing goes to DRAM.

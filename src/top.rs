@@ -321,8 +321,9 @@ fn display(
     let keys = Keys::new();
     let mut paused = false;
     let (mut status, mut periodic, mut nsamples) = (String::new(), None, 0u64);
-    // alternate screen, so the final report lands on the normal one
-    let _ = write!(screen, "\x1b[?1049h\x1b[?25l");
+    // Ctrl-Z is taken here from now on, to give the terminal back first
+    platform::catch_job_control();
+    let _ = write!(screen, "{ENTER_SCREEN}");
     let started = Instant::now();
     let (mut prev, mut prev_t) = (snapshot(), started);
     view.render(
@@ -334,15 +335,32 @@ fn display(
     let _ = screen.flush();
     while !stopped() {
         let deadline = prev_t + REFRESH;
-        let mut toggled = false;
-        while !stopped() && !toggled && Instant::now() < deadline {
+        // set by a key or a continue that calls for a new frame right away
+        let mut redraw = false;
+        while !stopped() && !redraw && Instant::now() < deadline {
             match keys.wait(POLL) {
                 Some(b'p' | b' ') => {
                     paused = !paused;
-                    toggled = true;
+                    redraw = true;
                 }
                 Some(b'q') => platform::request_stop(),
                 _ => {}
+            }
+            // Ctrl-Z: the shell gets its screen and its terminal settings
+            // back while the process is stopped. Continued (also after a
+            // kill -STOP, which cannot be prepared for), the view takes
+            // them again and is drawn anew.
+            let suspend = platform::suspend_requested();
+            if suspend {
+                let _ = write!(screen, "{LEAVE_SCREEN}");
+                let _ = screen.flush();
+                keys.restore();
+                platform::stop_self();
+            }
+            if suspend || platform::continued() {
+                keys.raw();
+                let _ = write!(screen, "{ENTER_SCREEN}");
+                redraw = true;
             }
             drain.pull();
         }
@@ -375,7 +393,7 @@ fn display(
             }
             status = parts.join(" │ ");
         }
-        if !paused || toggled {
+        if !paused || redraw {
             let up = prev_t - started;
             view.render(
                 &mut out,
@@ -386,17 +404,30 @@ fn display(
             let _ = screen.flush();
         }
     }
-    let _ = write!(screen, "\x1b[?25h\x1b[?1049l");
+    let _ = write!(screen, "{LEAVE_SCREEN}");
     let _ = screen.flush();
     // on q or Ctrl-C the loop runs up to one more publish window: wait for
     // finish(), which comes after it, so the last outliers are drained too
     while !DONE.load(Acquire) {
+        // the screen is back, the terminal settings not yet
+        if platform::suspend_requested() {
+            keys.restore();
+            platform::stop_self();
+            keys.raw();
+        }
         thread::sleep(Duration::from_millis(10));
     }
+    drop(keys);
+    platform::default_job_control();
     drain.pull();
     drain.c.smi = (smi0, platform::smi_count());
     drain.c
 }
+
+// alternate screen without a cursor, so the final report lands on the
+// normal one; and back
+const ENTER_SCREEN: &str = "\x1b[?1049h\x1b[?25l";
+const LEAVE_SCREEN: &str = "\x1b[?25h\x1b[?1049l";
 
 // stdin in non-canonical, no-echo mode for single-key commands; Ctrl-C still
 // raises SIGINT. The terminal settings are restored on drop.
@@ -419,12 +450,28 @@ impl Keys {
             if libc::isatty(fd) != 1 || libc::tcgetattr(fd, &mut t) != 0 {
                 return Keys { fd, saved: None, gone: Cell::new(false) };
             }
-            let saved = t;
+            let keys = Keys { fd, saved: Some(t), gone: Cell::new(false) };
+            keys.raw();
+            keys
+        }
+    }
+
+    // single-key mode; also after restore()
+    fn raw(&self) {
+        if let Some(mut t) = self.saved {
             t.c_lflag &= !(libc::ICANON | libc::ECHO);
             t.c_cc[libc::VMIN] = 0;
             t.c_cc[libc::VTIME] = 0;
-            libc::tcsetattr(fd, libc::TCSANOW, &t);
-            Keys { fd, saved: Some(saved), gone: Cell::new(false) }
+            // SAFETY: t holds the settings tcgetattr returned for fd, changed
+            unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, &t) };
+        }
+    }
+
+    // the settings found at the start
+    fn restore(&self) {
+        if let Some(t) = &self.saved {
+            // SAFETY: t holds the settings tcgetattr returned for fd
+            unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, t) };
         }
     }
 
@@ -456,10 +503,7 @@ impl Keys {
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        if let Some(t) = &self.saved {
-            // SAFETY: t holds the settings tcgetattr returned for fd
-            unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, t) };
-        }
+        self.restore();
     }
 }
 

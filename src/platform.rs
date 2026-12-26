@@ -102,6 +102,73 @@ pub fn default_signals() {
     }
 }
 
+// Job control for a thread that has changed the terminal (the display of
+// `top`): Ctrl-Z must not stop the process before the terminal is back as
+// the shell expects it, and after `fg` the screen has to be drawn again.
+static SUSPEND: AtomicBool = AtomicBool::new(false);
+static CONTINUED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_suspend(_: libc::c_int) {
+    SUSPEND.store(true, Relaxed);
+}
+
+extern "C" fn on_continue(_: libc::c_int) {
+    CONTINUED.store(true, Relaxed);
+}
+
+// SIGTSTP only asks (suspend_requested), SIGCONT is noted (continued)
+pub fn catch_job_control() {
+    let suspend = on_suspend as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    let cont = on_continue as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handlers only store to atomics, which is async-signal-safe
+    unsafe {
+        // ignored (a shell without job control): leave it so
+        if libc::signal(libc::SIGTSTP, suspend) == libc::SIG_IGN {
+            libc::signal(libc::SIGTSTP, libc::SIG_IGN);
+        }
+        libc::signal(libc::SIGCONT, cont);
+    }
+}
+
+// back to the default: Ctrl-Z stops the process at once
+pub fn default_job_control() {
+    // SAFETY: restores the default dispositions, no handler involved
+    unsafe {
+        if libc::signal(libc::SIGTSTP, libc::SIG_DFL) == libc::SIG_IGN {
+            libc::signal(libc::SIGTSTP, libc::SIG_IGN);
+        }
+        libc::signal(libc::SIGCONT, libc::SIG_DFL);
+    }
+}
+
+// true once per Ctrl-Z
+pub fn suspend_requested() -> bool {
+    SUSPEND.swap(false, Relaxed)
+}
+
+// true once after the process was stopped and continued by someone else
+// (kill -STOP, kill -CONT)
+pub fn continued() -> bool {
+    CONTINUED.swap(false, Relaxed)
+}
+
+// Stops the process the way Ctrl-Z would have without the handler, so the
+// shell sees a stopped job; returns when it is continued. For a thread that
+// has SIGTSTP unblocked.
+pub fn stop_self() {
+    let suspend = on_suspend as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: default disposition for the raise, then the handler again;
+    // raise sends the signal to this thread
+    unsafe {
+        libc::signal(libc::SIGTSTP, libc::SIG_DFL);
+        libc::raise(libc::SIGTSTP);
+        libc::signal(libc::SIGTSTP, suspend);
+    }
+    // this stop and its continue have been dealt with
+    SUSPEND.store(false, Relaxed);
+    CONTINUED.store(false, Relaxed);
+}
+
 // for measurement threads: signals go to the other threads instead
 pub fn block_signals() {
     mask_signals(libc::SIG_BLOCK);

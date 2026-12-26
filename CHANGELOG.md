@@ -59,6 +59,12 @@ All notable changes to this project are documented here. The format follows
   its priority, the process exited on the spot and left the kernel threads
   lifted for the run at their raised priorities. They are restored before
   the error ends the run now.
+- `top`: Ctrl-Z stopped the process with the terminal still on the alternate
+  screen, without echo and with the cursor hidden, and nothing was drawn
+  again after `fg`. The view now gives the screen and the terminal settings
+  back before the process stops, and takes them again and redraws when it
+  is continued (also after `kill -STOP` / `kill -CONT`). The time spent
+  stopped shows up as one long iteration, as for any stopped process.
 
 ## [0.2.0] - 2026-11-20
 

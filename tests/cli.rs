@@ -303,6 +303,120 @@ fn top_restores_terminal_on_sigquit() {
     assert_eq!(status.expect("still running").signal(), Some(libc::SIGQUIT));
 }
 
+// Ctrl-Z (SIGTSTP): the process stops like any other job, but only after
+// the view has left the alternate screen and put the terminal settings back
+// for the shell. Continued, it takes both again and draws the view anew.
+#[test]
+fn top_gives_the_terminal_back_while_stopped() {
+    use std::io::Read as _;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::ptr::null_mut;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    const ENTER: &[u8] = b"\x1b[?1049h";
+    const LEAVE: &[u8] = b"\x1b[?1049l";
+    let count = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).filter(|w| w == &needle).count();
+    let echo = |fd: &OwnedFd| {
+        // SAFETY: termios is plain integers, filled in by tcgetattr
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is an open terminal, t is a valid termios
+        assert_eq!(unsafe { libc::tcgetattr(fd.as_raw_fd(), &mut t) }, 0);
+        t.c_lflag & libc::ECHO != 0
+    };
+    // whether the process is stopped, from the state field of its stat file
+    let stopped = |pid: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('T'))
+    };
+    let wait_for = |what: &mut dyn FnMut() -> bool| {
+        let end = Instant::now() + Duration::from_secs(3);
+        while !what() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        what()
+    };
+
+    // A stop signal from the terminal is discarded in an orphaned process
+    // group (a test runner started without a shell above it): nothing to
+    // test there. Found out with a process that does not handle the signal.
+    let mut probe = Command::new("sleep").arg("5").spawn().expect("run sleep");
+    // SAFETY: signals the child just spawned, which has not been waited for
+    unsafe { libc::kill(probe.id() as libc::pid_t, libc::SIGTSTP) };
+    let stops = wait_for(&mut || stopped(probe.id()));
+    let _ = probe.kill();
+    let _ = probe.wait();
+    if !stops {
+        eprintln!("SIGTSTP does not stop a process here (orphaned process group): not tested");
+        return;
+    }
+
+    let mut pty = [0; 2];
+    // SAFETY: room for the two descriptors; null for the name, the settings
+    // and the window size
+    assert_eq!(unsafe { libc::openpty(&mut pty[0], &mut pty[1], null_mut(), null_mut(), null_mut()) }, 0);
+    // SAFETY: the two descriptors were just opened and are owned here
+    let (_master, tty) = unsafe { (OwnedFd::from_raw_fd(pty[0]), OwnedFd::from_raw_fd(pty[1])) };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_memlat"))
+        .args(["top", "0", "1M", "--huge", "none"])
+        .stdin(tty.try_clone().expect("dup"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run memlat");
+    let pid = child.id();
+    // everything the view writes, collected as it comes
+    let screen = Arc::new(Mutex::new(Vec::new()));
+    let mut pipe = child.stdout.take().expect("stdout");
+    let reader = std::thread::spawn({
+        let screen = screen.clone();
+        move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                screen.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        }
+    });
+    let seen = |needle: &[u8]| count(&screen.lock().unwrap(), needle);
+    let signal = |sig| {
+        // SAFETY: signals the child spawned above, which has not been waited for
+        unsafe { libc::kill(pid as libc::pid_t, sig) };
+    };
+
+    // 2 s settle, then the view is up and stdin without echo
+    std::thread::sleep(Duration::from_millis(2600));
+    let up = !echo(&tty) && seen(ENTER) == 1 && seen(LEAVE) == 0;
+
+    signal(libc::SIGTSTP);
+    let did_stop = wait_for(&mut || stopped(pid));
+    let (echo_stopped, left) = (echo(&tty), seen(LEAVE));
+    let drawn = screen.lock().unwrap().len();
+
+    signal(libc::SIGCONT);
+    let resumed = wait_for(&mut || !echo(&tty) && seen(ENTER) == 2);
+    // a frame follows the second switch to the alternate screen
+    let redrawn = wait_for(&mut || {
+        let s = screen.lock().unwrap();
+        s[drawn..].windows(3).any(|w| w == b"\x1b[H")
+    });
+
+    signal(libc::SIGINT);
+    let ended = wait_for(&mut || child.try_wait().expect("wait").is_some());
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = reader.join();
+
+    assert!(up, "top did not take the terminal");
+    assert!(did_stop, "not stopped by SIGTSTP");
+    assert!(echo_stopped, "stopped with the terminal still without echo");
+    assert_eq!(left, 1, "stopped without leaving the alternate screen");
+    assert!(resumed, "continued without taking the terminal again");
+    assert!(redrawn, "continued without drawing the view again");
+    assert!(ended, "did not end on Ctrl-C after being continued");
+    assert!(echo(&tty), "terminal left without echo");
+    assert_eq!(seen(LEAVE), 2);
+}
+
 // The report can take long (here: forever, its --log is a FIFO nobody
 // reads). Once the measurement is over Ctrl-C has to end it, in top too.
 #[test]
