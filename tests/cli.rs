@@ -360,6 +360,27 @@ fn ftrace_needs_access() {
     }
 }
 
+// A pair that cannot be set up (no right to SCHED_FIFO here) ends c2c with
+// the reason and status 1. The error travels back through both threads of
+// the pair to main, which restores what it changed before it exits; neither
+// thread may be left waiting for the other.
+#[test]
+fn c2c_setup_failure() {
+    let mut rtprio = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: geteuid takes no arguments; rtprio is a valid rlimit to fill in
+    let may_fifo = unsafe {
+        libc::getrlimit(libc::RLIMIT_RTPRIO, &mut rtprio);
+        libc::geteuid() == 0 || rtprio.rlim_cur >= 1
+    };
+    if may_fifo || std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        return;
+    }
+    let o = memlat("c2c 0,1 100 --fifo 1");
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(stderr(&o).contains("sched_setscheduler: "), "{}", stderr(&o));
+    assert!(stdout(&o).is_empty(), "{}", stdout(&o));
+}
+
 // --json - leaves stdout to the JSON alone (c2c: quick, no settle phase)
 #[test]
 fn json_on_stdout() {

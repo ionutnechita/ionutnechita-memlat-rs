@@ -55,6 +55,10 @@ All notable changes to this project are documented here. The format follows
   (`21 45 (ahci[0000:00:0d.0], snd_intel8x0)`).
 - On a machine with a single CPU the system-wide `ERR` and `MIS` counts of
   `/proc/interrupts` were reported as interrupts on CPU 0.
+- `c2c --fifo`: when a thread of a pair could not be put on its CPU or given
+  its priority, the process exited on the spot and left the kernel threads
+  lifted for the run at their raised priorities. They are restored before
+  the error ends the run now.
 
 ## [0.2.0] - 2026-11-20
 

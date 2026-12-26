@@ -14,6 +14,7 @@ use crate::platform;
 use std::fs;
 use std::io::{self, BufWriter, Write as _};
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread;
 
 pub struct Pair {
@@ -31,39 +32,55 @@ fn sysfs(cpu: usize, path: &str) -> String {
 }
 
 // one pair: `a` times `samples` round trips with `b`; None if stopped before
-// all of them were taken
-fn measure_pair(a: usize, b: usize, samples: usize, prio: Option<i32>) -> Option<Vec<u64>> {
+// all of them were taken, an error if one of the two threads could not be
+// put on its CPU or given its priority
+fn measure_pair(a: usize, b: usize, samples: usize, prio: Option<i32>) -> Result<Option<Vec<u64>>, String> {
     let s = Shared::new();
     let ready = Barrier::new(2);
+    let failed = AtomicBool::new(false);
     let mut out = vec![0u64; samples];
-    let taken = thread::scope(|sc| {
-        sc.spawn(|| {
-            platform::block_signals();
-            setup_thread(b, prio);
-            ready.wait();
-            s.partner();
-        });
+    // Sets the calling thread up and meets the other one at the barrier,
+    // also after a failure, so that neither waits there forever. Says
+    // whether both are ready.
+    let start = |cpu: usize| -> Result<bool, String> {
         platform::block_signals();
-        setup_thread(a, prio);
+        let r = setup_thread(cpu, prio);
+        if r.is_err() {
+            failed.store(true, Relaxed);
+        }
         ready.wait();
-        let taken = s.sample(&mut out, platform::stop_requested);
-        s.stop();
-        taken
+        r.map(|()| !failed.load(Relaxed))
+    };
+    let (taken, partner) = thread::scope(|sc| {
+        let partner = sc.spawn(|| {
+            let r = start(b);
+            if r == Ok(true) {
+                s.partner();
+            }
+            r.map(|_| ())
+        });
+        let taken = start(a).map(|both| {
+            both.then(|| {
+                let taken = s.sample(&mut out, platform::stop_requested);
+                s.stop();
+                taken
+            })
+        });
+        (taken, partner.join())
     });
-    (taken == samples).then_some(out)
+    let taken = taken?;
+    partner.map_err(|_| format!("the thread on cpu {b} panicked"))??;
+    Ok(taken.filter(|&n| n == samples).map(|_| out))
 }
 
-fn setup_thread(cpu: usize, prio: Option<i32>) {
-    if let Err(e) = measure::pin_to_cpu(cpu) {
-        eprintln!("sched_setaffinity cpu {cpu}: {e}");
-        std::process::exit(1);
-    }
+// The error is returned, not acted on here: the caller has lifted kernel
+// threads to put back before the process may exit.
+fn setup_thread(cpu: usize, prio: Option<i32>) -> Result<(), String> {
+    measure::pin_to_cpu(cpu).map_err(|e| format!("sched_setaffinity cpu {cpu}: {e}"))?;
     if let Some(p) = prio {
-        if let Err(e) = platform::set_fifo(p) {
-            eprintln!("sched_setscheduler: {e}");
-            std::process::exit(1);
-        }
+        platform::set_fifo(p).map_err(|e| format!("sched_setscheduler: {e}"))?;
     }
+    Ok(())
 }
 
 // runs on a scoped thread so the caller's affinity and policy stay as they are
@@ -74,23 +91,28 @@ fn pair_stats(
     prio: Option<i32>,
     tpn: f64,
     overhead: u64,
-) -> Option<Pair> {
-    let mut d = thread::scope(|sc| sc.spawn(|| measure_pair(a, b, samples, prio)).join())
-        .unwrap_or_else(|_| std::process::exit(1))?;
+) -> Result<Option<Pair>, String> {
+    let measured = thread::scope(|sc| sc.spawn(|| measure_pair(a, b, samples, prio)).join())
+        .map_err(|_| format!("the thread on cpu {a} panicked"))??;
+    let Some(mut d) = measured else {
+        return Ok(None);
+    };
     d.sort_unstable();
     let ns = |t: u64| t.saturating_sub(overhead) as f64 / tpn / 2.0;
     let n = d.len();
-    Some(Pair {
+    Ok(Some(Pair {
         a,
         b,
         min: ns(d[0]),
         median: ns(d[n / 2]),
         p99: ns(d[(n * 99 / 100).min(n - 1)]),
         max: ns(d[n - 1]),
-    })
+    }))
 }
 
-pub fn run(cpus: &[usize], samples: usize, prio: Option<i32>) -> (Vec<Pair>, f64) {
+// the pairs measured (all of them unless stopped) and the TSC read cost in
+// ns; an error if a pair could not be set up
+pub fn run(cpus: &[usize], samples: usize, prio: Option<i32>) -> Result<(Vec<Pair>, f64), String> {
     let tpn = measure::tsc_per_ns();
     let overhead = measure::tsc_overhead();
     let mut pairs = Vec::new();
@@ -100,13 +122,13 @@ pub fn run(cpus: &[usize], samples: usize, prio: Option<i32>) -> (Vec<Pair>, f64
                 break 'all;
             }
             // a pair cut short by Ctrl-C is left out, like those not started
-            let Some(pair) = pair_stats(a, b, samples, prio, tpn, overhead) else {
+            let Some(pair) = pair_stats(a, b, samples, prio, tpn, overhead)? else {
                 break 'all;
             };
             pairs.push(pair);
         }
     }
-    (pairs, overhead as f64 / tpn)
+    Ok((pairs, overhead as f64 / tpn))
 }
 
 fn find(pairs: &[Pair], a: usize, b: usize) -> Option<&Pair> {

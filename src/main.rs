@@ -486,9 +486,14 @@ fn c2c(prog: &str, a: &[String]) {
     platform::install_signal_handlers();
     platform::avoid_cpus(&cpus);
     let boost = fifo.map(|prio| platform::Boost::apply(&cpus, prio));
-    let (pairs, overhead_ns) = c2c::run(&cpus, samples, fifo);
+    let run = c2c::run(&cpus, samples, fifo);
+    // before anything can exit: the kernel threads go back first
     drop(boost);
     platform::default_signals();
+    let (pairs, overhead_ns) = run.unwrap_or_else(|msg| {
+        eprintln!("{msg}");
+        process::exit(1);
+    });
     // --json - puts the JSON alone on stdout
     let text = json.as_deref() != Some("-");
     if text {
