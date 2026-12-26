@@ -253,21 +253,47 @@ fn evaluate(t: &[f64], p: f64) -> Option<(Grid, Vec<bool>)> {
     Some((g, used))
 }
 
-// smallest k with P(X >= k) <= p for X ~ Poisson(lam)
+// smallest k >= 1 with P(X >= k) <= p for X ~ Poisson(lam)
+//
+// The tail is summed directly, from its far end towards k: its terms are
+// then added smallest first and keep their precision whatever p is. (As
+// 1 - P(X < k) it is only good to about 1e-16 times the number of terms
+// summed, which for a large lam is more than a small p.)
 fn poisson_quantile(lam: f64, p: f64) -> f64 {
-    let (mut cdf, mut log_fact) = (0.0, 0.0);
-    let mut k = 0.0;
+    // nothing expected: one hit is already beyond chance
+    if lam.is_nan() || lam <= 0.0 {
+        return 1.0;
+    }
+    let ln_lam = lam.ln();
+    // ln P(X = k), with ln k! summed up to k in ln_fact
+    let ln_term = |k: f64, ln_fact: f64| -lam + k * ln_lam - ln_fact;
+    // the far end: beyond the mode, where a term is 2^-60 of p (the rest of
+    // the tail is then less than k times that) or has underflowed
+    let cut = p.ln() - 60.0 * std::f64::consts::LN_2;
+    let (mut k, mut ln_fact, mut carry) = (0.0, 0.0, 0.0);
     loop {
-        if k > 0.0 {
-            log_fact += f64::ln(k);
-        }
-        // P(X = 0) = e^-lam; spelled out because 0 * ln(0) is NaN for lam = 0
-        cdf += if k == 0.0 { (-lam).exp() } else { (-lam + k * lam.ln() - log_fact).exp() };
         k += 1.0;
-        if 1.0 - cdf <= p || k > lam + 50.0 * lam.sqrt() + 50.0 {
-            return k;
+        // Kahan summation: over thousands of terms the plain sum drifts
+        let y = f64::ln(k) - carry;
+        let t = ln_fact + y;
+        carry = (t - ln_fact) - y;
+        ln_fact = t;
+        let ln_p = ln_term(k, ln_fact);
+        if k > lam && (ln_p < cut || ln_p < -745.0) {
+            break;
         }
     }
+    // back towards the mode, until the tail no longer fits in p
+    let mut tail = 0.0;
+    while k >= 1.0 {
+        tail += ln_term(k, ln_fact).exp();
+        if tail > p {
+            return k + 1.0;
+        }
+        ln_fact -= f64::ln(k);
+        k -= 1.0;
+    }
+    1.0
 }
 
 // A grid found on k times the true period q repeats every q inside itself:
@@ -480,6 +506,51 @@ mod tests {
         assert_eq!(poisson_quantile(0.0, 1e-9), 1.0);
         // continuous towards zero
         assert_eq!(poisson_quantile(1e-12, 0.01), 1.0);
+    }
+
+    // Exact values (the tail summed with 120 digits, Python's decimal),
+    // down to chances that the difference 1 - P(X < k) cannot resolve: for
+    // an expected count of 5000 and p = 1e-12 that form never got below p
+    // and gave up at 8586, and for p = 1e-9 it was one off.
+    #[test]
+    fn poisson_quantiles_match_exact_tails() {
+        const P: [f64; 8] = [0.5, 0.1, 0.01, 1e-3, 1e-4, 1e-6, 1e-9, 1e-12];
+        #[rustfmt::skip]
+        let exact: [(f64, [f64; 8]); 12] = [
+            (0.001, [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 4.0]),
+            (0.1, [1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 8.0]),
+            (0.5, [1.0, 2.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0]),
+            (1.0, [2.0, 3.0, 5.0, 6.0, 7.0, 10.0, 12.0, 15.0]),
+            (3.0, [4.0, 6.0, 9.0, 11.0, 12.0, 15.0, 19.0, 23.0]),
+            (10.0, [11.0, 15.0, 19.0, 22.0, 25.0, 29.0, 35.0, 40.0]),
+            (30.0, [31.0, 38.0, 44.0, 49.0, 53.0, 60.0, 69.0, 77.0]),
+            (100.0, [101.0, 114.0, 125.0, 133.0, 140.0, 152.0, 167.0, 179.0]),
+            (300.0, [301.0, 323.0, 342.0, 356.0, 368.0, 387.0, 411.0, 431.0]),
+            (1000.0, [1001.0, 1042.0, 1075.0, 1100.0, 1121.0, 1155.0, 1196.0, 1231.0]),
+            (2500.0, [2501.0, 2565.0, 2618.0, 2657.0, 2689.0, 2742.0, 2807.0, 2861.0]),
+            (5000.0, [5001.0, 5092.0, 5166.0, 5221.0, 5266.0, 5341.0, 5431.0, 5506.0]),
+        ];
+        for (lam, row) in exact {
+            for (p, k) in P.into_iter().zip(row) {
+                assert_eq!(poisson_quantile(lam, p), k, "lam = {lam}, p = {p}");
+            }
+        }
+        // larger counts, where the difference was one off at the chances
+        // the period search asks for
+        assert_eq!(poisson_quantile(4923.3656884875845, 7.054176072234763e-7), 5266.0);
+        assert_eq!(poisson_quantile(38695.67441860465, 7.267441860465117e-6), 39553.0);
+        assert_eq!(poisson_quantile(222656.75, 2.604166666666667e-5), 224570.0);
+    }
+
+    #[test]
+    fn poisson_quantile_of_odd_arguments_ends() {
+        // not asked for by the search, but must not hang or panic
+        assert_eq!(poisson_quantile(f64::NAN, 0.01), 1.0);
+        assert_eq!(poisson_quantile(-1.0, 0.01), 1.0);
+        assert_eq!(poisson_quantile(3.0, 1.0), 1.0);
+        assert_eq!(poisson_quantile(3.0, 2.0), 1.0);
+        assert!(poisson_quantile(3.0, 0.0) > 23.0);
+        assert!(poisson_quantile(3.0, f64::NAN) >= 1.0);
     }
 
     // xorshift, deterministic
