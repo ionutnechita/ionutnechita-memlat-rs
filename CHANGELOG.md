@@ -44,6 +44,9 @@ All notable changes to this project are documented here. The format follows
   `--fifo` left the kernel threads lifted. It is handled like the hangup
   now: everything is restored first, then the process ends by SIGQUIT (and
   dumps core, if core dumps are enabled).
+- `top`: when the terminal on stdin went away without a hangup signal, the
+  display thread polled it in a tight loop and kept a CPU busy. It now stops
+  asking for keys once the terminal is gone.
 
 ## [0.2.0] - 2026-11-20
 

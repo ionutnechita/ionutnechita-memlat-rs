@@ -11,6 +11,7 @@ use crate::analysis;
 use crate::measure::{NBUCKETS, Outlier, Sink, Stats, clock};
 use crate::platform;
 use crate::view::{Frame, Header, Sample, Totals, View};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Write as _};
 use std::sync::OnceLock;
@@ -399,49 +400,65 @@ fn display(
 
 // stdin in non-canonical, no-echo mode for single-key commands; Ctrl-C still
 // raises SIGINT. The terminal settings are restored on drop.
-struct Keys(Option<libc::termios>);
+struct Keys {
+    fd: libc::c_int,
+    saved: Option<libc::termios>, // None: not a terminal, no keys
+    gone: Cell<bool>,             // the terminal hung up: no more keys
+}
 
 impl Keys {
     fn new() -> Keys {
+        Keys::on(libc::STDIN_FILENO)
+    }
+
+    fn on(fd: libc::c_int) -> Keys {
         // SAFETY: termios is plain integers (all-zero is valid) and is only passed
-        // to tcgetattr / tcsetattr on stdin, which is checked to be a terminal
+        // to tcgetattr / tcsetattr on fd, which is checked to be a terminal
         unsafe {
             let mut t: libc::termios = std::mem::zeroed();
-            if libc::isatty(libc::STDIN_FILENO) != 1 || libc::tcgetattr(libc::STDIN_FILENO, &mut t) != 0 {
-                return Keys(None);
+            if libc::isatty(fd) != 1 || libc::tcgetattr(fd, &mut t) != 0 {
+                return Keys { fd, saved: None, gone: Cell::new(false) };
             }
             let saved = t;
             t.c_lflag &= !(libc::ICANON | libc::ECHO);
             t.c_cc[libc::VMIN] = 0;
             t.c_cc[libc::VTIME] = 0;
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &t);
-            Keys(Some(saved))
+            libc::tcsetattr(fd, libc::TCSANOW, &t);
+            Keys { fd, saved: Some(saved), gone: Cell::new(false) }
         }
     }
 
     // waits up to `timeout` for one key
     fn wait(&self, timeout: Duration) -> Option<u8> {
-        if self.0.is_none() {
+        if self.saved.is_none() || self.gone.get() {
             thread::sleep(timeout);
             return None;
         }
-        let mut pfd = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+        let mut pfd = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd, count 1
         if unsafe { libc::poll(&mut pfd, 1, timeout.as_millis() as libc::c_int) } <= 0 {
             return None;
         }
         let mut b = 0u8;
         // SAFETY: reads at most 1 byte into b
-        let n = unsafe { libc::read(libc::STDIN_FILENO, (&raw mut b).cast(), 1) };
-        (n == 1).then_some(b)
+        let n = unsafe { libc::read(self.fd, (&raw mut b).cast(), 1) };
+        if n == 1 {
+            return Some(b);
+        }
+        // woken without a key: the terminal hung up (or stdin was closed).
+        // poll() would say so again at once, forever: stop asking it
+        if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+            self.gone.set(true);
+        }
+        None
     }
 }
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        if let Some(t) = &self.0 {
-            // SAFETY: t holds the settings tcgetattr returned for stdin
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t) };
+        if let Some(t) = &self.saved {
+            // SAFETY: t holds the settings tcgetattr returned for fd
+            unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, t) };
         }
     }
 }
@@ -450,4 +467,51 @@ impl Drop for Keys {
 fn window_max(prev_npub: u64, cur_npub: u64) -> u64 {
     let first = prev_npub.max(cur_npub.saturating_sub(RING as u64));
     (first..cur_npub).map(|k| SHARED.win_max[k as usize % RING].load(Relaxed)).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Keys;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::ptr::null_mut;
+    use std::time::{Duration, Instant};
+
+    fn pty() -> (OwnedFd, OwnedFd) {
+        let mut fds = [0; 2];
+        // SAFETY: room for the two descriptors; null for the name, the
+        // settings and the window size
+        assert_eq!(unsafe { libc::openpty(&mut fds[0], &mut fds[1], null_mut(), null_mut(), null_mut()) }, 0);
+        // SAFETY: the two descriptors were just opened and are owned here
+        unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    }
+
+    #[test]
+    fn keys_are_read_one_at_a_time() {
+        let (master, tty) = pty();
+        let keys = Keys::on(tty.as_raw_fd());
+        let t0 = Instant::now();
+        assert_eq!(keys.wait(Duration::from_millis(30)), None);
+        assert!(t0.elapsed() >= Duration::from_millis(25), "did not wait for a key");
+        // SAFETY: writes two bytes from a buffer of two
+        assert_eq!(unsafe { libc::write(master.as_raw_fd(), b"pq".as_ptr().cast(), 2) }, 2);
+        assert_eq!(keys.wait(Duration::from_secs(2)), Some(b'p'));
+        assert_eq!(keys.wait(Duration::from_secs(2)), Some(b'q'));
+    }
+
+    // The terminal went away without a SIGHUP (stdin is not the controlling
+    // terminal): poll() then reports a hangup at once, every time, and the
+    // read finds nothing. Waiting for a key used to return immediately, so
+    // the display loop spun on a CPU instead of sleeping between polls.
+    #[test]
+    fn keys_wait_out_the_timeout_after_a_hangup() {
+        let (master, tty) = pty();
+        let keys = Keys::on(tty.as_raw_fd());
+        drop(master);
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            assert_eq!(keys.wait(Duration::from_millis(20)), None);
+        }
+        // the first wait may come back early, as it finds out
+        assert!(t0.elapsed() >= Duration::from_millis(75), "spun: 5 waits took {:?}", t0.elapsed());
+    }
 }
