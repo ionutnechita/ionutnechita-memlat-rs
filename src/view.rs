@@ -126,23 +126,34 @@ fn log_pos(ns: f64) -> f64 {
     (((ns / 1000.0).log10() - LOG_LO) / (LOG_HI - LOG_LO)).clamp(0.0, 1.0)
 }
 
-// compact count: exact below 10000, then k / M / G
+// compact count: exact below 10000, then k / M / G with one decimal. The
+// unit changes where the rounding carries, so 999950 is "1.0M", not "1000.0k".
 fn si(n: u64) -> String {
-    let f = n as f64;
-    match n {
-        0..=9_999 => n.to_string(),
-        10_000..=999_999 => format!("{:.1}k", f / 1e3),
-        1_000_000..=999_999_999 => format!("{:.1}M", f / 1e6),
-        _ => format!("{:.1}G", f / 1e9),
+    // n in tenths of `unit`, rounded half up
+    let tenths = |unit: u64| n / (unit / 10) + u64::from(n % (unit / 10) >= unit / 20);
+    let fmt = |unit: u64, suffix: char| {
+        let t = tenths(unit);
+        format!("{}.{}{suffix}", t / 10, t % 10)
+    };
+    if n < 10_000 {
+        n.to_string()
+    } else if tenths(1_000) < 10_000 {
+        fmt(1_000, 'k')
+    } else if tenths(1_000_000) < 10_000 {
+        fmt(1_000_000, 'M')
+    } else {
+        fmt(1_000_000_000, 'G')
     }
 }
 
+// at most three digits before the unit: it changes where the rounding
+// carries, so 999.6 ns is "1.00us", not "1000ns"
 fn fmt_ns(ns: f64) -> String {
-    if ns < 1e3 {
+    if ns < 999.5 {
         format!("{ns:.0}ns")
-    } else if ns < 1e4 {
+    } else if ns < 9_995.0 {
         format!("{:.2}us", ns / 1e3)
-    } else if ns < 1e6 {
+    } else if ns < 999_500.0 {
         format!("{:.0}us", ns / 1e3)
     } else {
         format!("{:.1}ms", ns / 1e6)
@@ -513,6 +524,14 @@ mod tests {
         assert_eq!(fmt_ns(25_000.0), "25us");
         assert_eq!(fmt_ns(999_000.0), "999us");
         assert_eq!(fmt_ns(2.5e6), "2.5ms");
+        // never four digits: the unit changes where the rounding would
+        // carry (these used to be "1000ns", "10.00us" and "1000us")
+        assert_eq!(fmt_ns(999.4), "999ns");
+        assert_eq!(fmt_ns(999.6), "1.00us");
+        assert_eq!(fmt_ns(9_994.0), "9.99us");
+        assert_eq!(fmt_ns(9_996.0), "10us");
+        assert_eq!(fmt_ns(999_400.0), "999us");
+        assert_eq!(fmt_ns(999_600.0), "1.0ms");
     }
 
     #[test]
@@ -521,6 +540,18 @@ mod tests {
         assert_eq!(si(9_999), "9999");
         assert_eq!(si(10_000), "10.0k");
         assert_eq!(si(1_500_000), "1.5M");
+        // never "1000.0k" or "1000.0M": the unit changes where the
+        // rounding would carry
+        assert_eq!(si(999_949), "999.9k");
+        assert_eq!(si(999_950), "1.0M");
+        assert_eq!(si(999_999), "1.0M");
+        assert_eq!(si(1_000_000), "1.0M");
+        assert_eq!(si(1_049_999), "1.0M");
+        assert_eq!(si(1_050_000), "1.1M");
+        assert_eq!(si(999_949_999), "999.9M");
+        assert_eq!(si(999_950_000), "1.0G");
+        assert_eq!(si(999_999_999), "1.0G");
+        assert_eq!(si(u64::MAX), "18446744073.7G");
         assert_eq!(si(2_000_000_000), "2.0G");
     }
 

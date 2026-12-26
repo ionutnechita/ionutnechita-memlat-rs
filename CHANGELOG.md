@@ -47,6 +47,9 @@ All notable changes to this project are documented here. The format follows
 - `top`: when the terminal on stdin went away without a hangup signal, the
   display thread polled it in a tight loop and kept a CPU busy. It now stops
   asking for keys once the terminal is gone.
+- `top`: counts and durations just below a unit boundary were shown with
+  four digits (`1000.0k`, `1000ns`, `1000us`). They move to the next unit
+  now (`1.0M`, `1.00us`, `1.0ms`).
 
 ## [0.2.0] - 2026-11-20
 
