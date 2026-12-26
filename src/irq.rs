@@ -113,14 +113,26 @@ pub fn cpu_deltas(
     (d(&before.irqs, &after.irqs), d(&before.softirqs, &after.softirqs))
 }
 
+// the devices on a numbered IRQ line: the last word of the description and,
+// for a shared line ("ahci[0000:00:0d.0], snd_intel8x0"), the words before it
+// that end in a comma
+fn devices(desc: &str) -> &str {
+    let mut start = desc.len();
+    let mut rest = desc.trim_end();
+    while let Some(word) = rest.split_whitespace().next_back() {
+        if start != desc.len() && !word.ends_with(',') {
+            break;
+        }
+        start = rest.len() - word.len();
+        rest = rest[..start].trim_end();
+    }
+    desc[start..].trim_end()
+}
+
 // "LOC 1000 (Local timer interrupts)", "45 2 (ahci[0000:00:0d.0])": device
-// IRQs are numbered, the device is the last word of the description
+// IRQs are numbered and described by the interrupt chip and the devices
 pub fn label(d: &Delta) -> String {
-    let desc = if d.name.chars().all(|c| c.is_ascii_digit()) {
-        d.desc.split_whitespace().last().unwrap_or("")
-    } else {
-        d.desc.as_str()
-    };
+    let desc = if d.name.chars().all(|c| c.is_ascii_digit()) { devices(&d.desc) } else { d.desc.as_str() };
     if desc.is_empty() {
         format!("{} {}", d.name, d.count)
     } else {
@@ -175,10 +187,26 @@ mod tests {
         assert_eq!(got, [("LOC", 1000), ("21", 45), ("40", 7), ("RES", 2)]);
         assert_eq!(label(&d[0]), "LOC 1000 (Local timer interrupts)");
         assert_eq!(label(&d[2]), "40 7 (nvme0q3)");
+        // an IRQ line shared by two devices names both, not just the last
+        assert_eq!(label(&d[1]), "21 45 (ahci[0000:00:0d.0], snd_intel8x0)");
         assert_eq!(deltas(&b, &a, 1), []);
         assert_eq!(deltas(&b, &a, 0).len(), 1);
         // not a column: offline, or not in the table
         assert_eq!(deltas(&b, &a, 2), []);
+    }
+
+    #[test]
+    fn device_names() {
+        let d = |desc: &str| Delta { name: "9".into(), desc: desc.into(), count: 1 };
+        assert_eq!(label(&d("IO-APIC 9-fasteoi acpi")), "9 1 (acpi)");
+        assert_eq!(
+            label(&d("IO-APIC 9-fasteoi acpi, ehci_hcd:usb1, i801_smbus")),
+            "9 1 (acpi, ehci_hcd:usb1, i801_smbus)"
+        );
+        assert_eq!(label(&d("")), "9 1");
+        // named rows keep their whole description
+        let loc = Delta { name: "LOC".into(), desc: "Local timer interrupts".into(), count: 2 };
+        assert_eq!(label(&loc), "LOC 2 (Local timer interrupts)");
     }
 
     #[test]

@@ -50,6 +50,9 @@ All notable changes to this project are documented here. The format follows
 - `top`: counts and durations just below a unit boundary were shown with
   four digits (`1000.0k`, `1000ns`, `1000us`). They move to the next unit
   now (`1.0M`, `1.00us`, `1.0ms`).
+- An interrupt line shared by several devices was listed under the name of
+  the last one only (`21 45 (snd_intel8x0)`); all of them are named now
+  (`21 45 (ahci[0000:00:0d.0], snd_intel8x0)`).
 
 ## [0.2.0] - 2026-11-20
 
