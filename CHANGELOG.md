@@ -65,6 +65,8 @@ All notable changes to this project are documented here. The format follows
   back before the process stops, and takes them again and redraws when it
   is continued (also after `kill -STOP` / `kill -CONT`). The time spent
   stopped shows up as one long iteration, as for any stopped process.
+  Continued in the background (`bg`), it stops again as soon as it reaches
+  for the terminal, like any full-screen program, and carries on after `fg`.
 - Period search: the number of outliers a phase needs to stand out from
   chance was one off for some runs with tens of thousands of outliers (the
   upper tail of the Poisson distribution was computed as 1 minus the lower

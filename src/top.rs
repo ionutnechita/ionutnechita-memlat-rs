@@ -359,6 +359,10 @@ fn display(
             }
             if suspend || platform::continued() {
                 keys.raw();
+                // continued in the background (bg), setting the terminal
+                // stops the process once more, until it is in the
+                // foreground: that continue is this one, not a new one
+                platform::continued();
                 let _ = write!(screen, "{ENTER_SCREEN}");
                 redraw = true;
             }
