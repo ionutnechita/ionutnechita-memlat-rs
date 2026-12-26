@@ -29,6 +29,10 @@ pub struct Delta {
     pub count: u64,
 }
 
+// rows of /proc/interrupts that hold a single count for the whole system
+// (arch/x86/kernel/irq.c)
+const GLOBAL_ROWS: [&str; 2] = ["ERR", "MIS"];
+
 pub fn parse(s: &str) -> Option<Table> {
     let mut lines = s.lines();
     let cpus: Vec<usize> = lines
@@ -55,12 +59,14 @@ pub fn parse(s: &str) -> Option<Table> {
                 None => break,
             }
         }
-        // ERR, MIS and the like: one system-wide count, not per CPU
-        if counts.len() != cpus.len() {
+        // ERR and MIS: one system-wide count, not per CPU. The number of
+        // counts tells them apart only when there is more than one CPU.
+        let name = name.trim();
+        if counts.len() != cpus.len() || GLOBAL_ROWS.contains(&name) {
             continue;
         }
         let desc = words.collect::<Vec<_>>().join(" ");
-        rows.push(Row { name: name.trim().to_string(), desc, counts });
+        rows.push(Row { name: name.to_string(), desc, counts });
     }
     Some(Table { cpus, rows })
 }
@@ -207,6 +213,22 @@ mod tests {
         // named rows keep their whole description
         let loc = Delta { name: "LOC".into(), desc: "Local timer interrupts".into(), count: 2 };
         assert_eq!(label(&loc), "LOC 2 (Local timer interrupts)");
+    }
+
+    // With one CPU the system-wide ERR and MIS counts have as many numbers
+    // as a per-CPU row and used to be taken for CPU0's.
+    #[test]
+    fn global_rows_on_one_cpu() {
+        let before = "           CPU0\n LOC:       1000   Local timer interrupts\n ERR:          0\n MIS:        113\n";
+        let after = "           CPU0\n LOC:       1500   Local timer interrupts\n ERR:          3\n MIS:        120\n";
+        let (b, a) = (parse(before).unwrap(), parse(after).unwrap());
+        let names: Vec<&str> = b.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["LOC"]);
+        let d = deltas(&b, &a, 0);
+        assert_eq!(d.iter().map(label).collect::<Vec<_>>(), ["LOC 500 (Local timer interrupts)"]);
+        // softirq rows have no description either, but are per CPU
+        let s = parse(" CPU0\n HI: 2\n TIMER: 144142\n").unwrap();
+        assert_eq!(s.rows.len(), 2);
     }
 
     #[test]

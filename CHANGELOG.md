@@ -53,6 +53,8 @@ All notable changes to this project are documented here. The format follows
 - An interrupt line shared by several devices was listed under the name of
   the last one only (`21 45 (snd_intel8x0)`); all of them are named now
   (`21 45 (ahci[0000:00:0d.0], snd_intel8x0)`).
+- On a machine with a single CPU the system-wide `ERR` and `MIS` counts of
+  `/proc/interrupts` were reported as interrupts on CPU 0.
 
 ## [0.2.0] - 2026-11-20
 
