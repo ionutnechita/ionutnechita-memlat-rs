@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::{io, mem, ptr};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -23,26 +23,33 @@ extern "C" fn on_signal(_: libc::c_int) {
     request_stop();
 }
 
-static HANGUP: AtomicBool = AtomicBool::new(false);
+// the signal that is to end the process once everything is restored, 0 if none
+static FATAL: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn on_hangup(_: libc::c_int) {
-    HANGUP.store(true, Relaxed);
+extern "C" fn on_fatal(sig: libc::c_int) {
+    FATAL.store(sig, Relaxed);
     request_stop();
 }
 
-// SIGHUP (the terminal went away) ends the process, but like Ctrl-C only
-// after the measurement has stopped and the terminal and the kernel threads
-// are back as they were: default_signals() then lets it take its course.
+// signals that end the process even after a clean stop, without a report
+const FATAL_SIGNALS: [libc::c_int; 2] = [libc::SIGHUP, libc::SIGQUIT];
+
+// SIGHUP (the terminal went away) and SIGQUIT (Ctrl-\) end the process, but
+// like Ctrl-C only after the measurement has stopped and the terminal and
+// the kernel threads are back as they were: default_signals() then lets
+// them take their course.
 pub fn install_signal_handlers() {
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    let hangup = on_hangup as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    let fatal = on_fatal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: the handlers only store to atomics, which is async-signal-safe
     unsafe {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
-        // ignored under nohup: leave it so
-        if libc::signal(libc::SIGHUP, hangup) == libc::SIG_IGN {
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        for sig in FATAL_SIGNALS {
+            // ignored (SIGHUP under nohup): leave it so
+            if libc::signal(sig, fatal) == libc::SIG_IGN {
+                libc::signal(sig, libc::SIG_IGN);
+            }
         }
     }
 }
@@ -73,8 +80,9 @@ fn mask_sigpipe(how: libc::c_int) {
 }
 
 // once the measurement is over: Ctrl-C ends the report at once. A hangup
-// that stopped the measurement ends the process here, as it would have done
-// right away without the handler: there is no terminal left to report to.
+// or a SIGQUIT that stopped the measurement ends the process here, as it
+// would have done right away without the handler: there is no terminal left
+// to report to, or a core dump was asked for.
 // (On a thread that has the signals blocked, at unblock_signals().)
 pub fn default_signals() {
     // SAFETY: restores the default dispositions, no handler involved; raise
@@ -82,11 +90,14 @@ pub fn default_signals() {
     unsafe {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
         libc::signal(libc::SIGTERM, libc::SIG_DFL);
-        if libc::signal(libc::SIGHUP, libc::SIG_DFL) == libc::SIG_IGN {
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        for sig in FATAL_SIGNALS {
+            if libc::signal(sig, libc::SIG_DFL) == libc::SIG_IGN {
+                libc::signal(sig, libc::SIG_IGN);
+            }
         }
-        if HANGUP.load(Relaxed) {
-            libc::raise(libc::SIGHUP);
+        let sig = FATAL.load(Relaxed);
+        if sig != 0 {
+            libc::raise(sig);
         }
     }
 }

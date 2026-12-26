@@ -39,6 +39,11 @@ All notable changes to this project are documented here. The format follows
   priorities. The hangup now stops the measurement like Ctrl-C, everything
   is restored, and then it ends the process (without a report; under
   `nohup` it is still ignored).
+- SIGQUIT (`Ctrl-\`) did the same as the hangup did: `top` left the terminal
+  without echo, on the alternate screen and with the cursor hidden, and
+  `--fifo` left the kernel threads lifted. It is handled like the hangup
+  now: everything is restored first, then the process ends by SIGQUIT (and
+  dumps core, if core dumps are enabled).
 
 ## [0.2.0] - 2026-11-20
 
